@@ -1,0 +1,18 @@
+{
+  "name": "rlc_series",
+  "note": "10 V step into 10 ohm + 1 mH + 1 uF. zeta = (R/2) * sqrt(C/L) = 0.1581, so v(C) overshoots to final * (1 + exp(-pi*zeta/sqrt(1-zeta^2))). 500 steps of 1 us is 2.5 periods of the 201 us ringing.",
+  "netlist": {
+    "num_nodes": 4,
+    "elements": [
+      { "kind": "voltage_source", "a": 1, "b": 0, "v": 10.0 },
+      { "kind": "resistor", "a": 1, "b": 2, "r": 10.0 },
+      { "kind": "inductor", "a": 2, "b": 3, "l": 1e-3 },
+      { "kind": "capacitor", "a": 3, "b": 0, "c": 1e-6 }
+    ]
+  },
+  "dt_nanos": 1000,
+  "steps": 500,
+  "probe": { "index": 3 },
+  "analytic": { "kind": "overshoot", "final_value": 10.0, "damping_ratio": 0.158113883 },
+  "tolerance": { "backward_euler": 0.03, "trapezoidal": 0.0005 }
+}

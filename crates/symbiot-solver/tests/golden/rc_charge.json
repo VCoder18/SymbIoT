@@ -1,0 +1,17 @@
+{
+  "name": "rc_charge",
+  "note": "10 V step into 1 k + 1 uF. tau = 1 ms, and 50 steps of 100 us is 5 tau.",
+  "netlist": {
+    "num_nodes": 3,
+    "elements": [
+      { "kind": "voltage_source", "a": 1, "b": 0, "v": 10.0 },
+      { "kind": "resistor", "a": 1, "b": 2, "r": 1000.0 },
+      { "kind": "capacitor", "a": 2, "b": 0, "c": 1e-6 }
+    ]
+  },
+  "dt_nanos": 100000,
+  "steps": 50,
+  "probe": { "index": 2 },
+  "analytic": { "kind": "first_order", "final_value": 10.0, "tau_nanos": 1000000 },
+  "tolerance": { "backward_euler": 0.0025, "trapezoidal": 0.0005 }
+}

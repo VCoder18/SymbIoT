@@ -1,0 +1,17 @@
+{
+  "name": "rl_current",
+  "note": "10 V step into 1 k + 1 mH. tau = L/R = 1 us, and 50 steps of 100 ns is 5 tau. The probe reads the source's branch current, which the solution reports with the opposite sign and in amps, so it scales it by -1000 to read milliamps.",
+  "netlist": {
+    "num_nodes": 3,
+    "elements": [
+      { "kind": "voltage_source", "a": 1, "b": 0, "v": 10.0 },
+      { "kind": "resistor", "a": 1, "b": 2, "r": 1000.0 },
+      { "kind": "inductor", "a": 2, "b": 0, "l": 1e-3 }
+    ]
+  },
+  "dt_nanos": 100,
+  "steps": 50,
+  "probe": { "index": 3, "scale": -1000.0 },
+  "analytic": { "kind": "first_order", "final_value": 10.0, "tau_nanos": 1000 },
+  "tolerance": { "backward_euler": 0.0025, "trapezoidal": 0.0005 }
+}
