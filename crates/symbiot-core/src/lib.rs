@@ -3,12 +3,16 @@
 //! The modules are private: callers see only the re-exports below, so the
 //! internal split stays free to change.
 
+mod diode;
 mod error;
 mod linalg;
 mod mna;
 mod netlist;
 mod schematic;
 
+pub use diode::{
+    diode_conductance, diode_current, diode_critical_voltage, diode_limit, THERMAL_VOLTAGE
+};
 pub use error::SolveError;
 pub use linalg::{DenseSolver, LinearSolver};
 pub use mna::{solve_dc, solve_dc_with};

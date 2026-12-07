@@ -6,6 +6,7 @@
 
 mod companion;
 mod integrator;
+mod newton;
 mod state;
 mod time;
 mod run;
@@ -13,6 +14,7 @@ mod run;
 use symbiot_core::{solve_dc, Netlist, SolveError};
 
 pub use integrator::{BackwardEuler, Coefficients, Integrator, Trapezoidal};
+pub use newton::{solve_nonlinear, NewtonOptions};
 pub use run::{Frame, Plan, Recorder, VecRecorder};
 pub use time::Time;
 

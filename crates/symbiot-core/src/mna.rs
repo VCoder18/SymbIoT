@@ -24,6 +24,15 @@ pub fn solve_dc_with(
 ) -> Result<Vec<f64>, SolveError> {
     netlist.validate()?;
 
+    // A diode has no conductance of its own.
+    // Stamping nothing would read as an open circuit and return a number that looks like an answer,
+    // so the linear path refuses it; callers linearise first and call back with a netlist whose diodes are already conductances.
+    for (index, element) in netlist.elements.iter().enumerate() {
+        if matches!(element, Element::Diode { .. }) {
+            return Err(SolveError::Nonlinear { element: index });
+        }
+    }
+
     let size = netlist.num_nodes - 1 + netlist.num_branches();
     let mut matrix = vec![vec![0.0_f64; size]; size];
     let mut rhs = vec![0.0_f64; size];

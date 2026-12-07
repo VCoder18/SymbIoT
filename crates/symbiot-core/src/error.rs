@@ -12,6 +12,13 @@ pub enum SolveError {
     Singular { index: usize },
     /// `dt` must be positive and finite for the companion model to exist.
     InvalidTimestep,
+    /// A diode reached a linear solve. It has no fixed circumstance
+    /// so stamping it would mean silently treating it as open.
+    Nonlinear { element: usize },
+    /// A device parameter is not a positive finite number.
+    InvalidModel { element: usize },
+    /// The iteration moved on every step it was given; the answer is not one.
+    NoConvergence { iterations: usize },
 }
 
 impl SolveError {
@@ -43,6 +50,18 @@ impl std::fmt::Display for SolveError {
             SolveError::InvalidTimestep => {
                 write!(f, "timestep must be a positive finite number")
             }
+                        SolveError::Nonlinear { element } => write!(
+                f,
+                "element {element} is nonlinear: solve the operating point with Newton, not MNA"
+            ),
+            SolveError::InvalidModel { element } => write!(
+                f,
+                "element {element} has a model parameter that is not positive and finite"
+            ),
+            SolveError::NoConvergence { iterations } => write!(
+                f,
+                "the iteration did not converge in {iterations} steps"
+            )
         }
     }
 }

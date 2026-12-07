@@ -161,3 +161,19 @@ fn solve_dc_with_uses_the_supplied_linear_solver() {
         vec![0.0, 1.0, 2.0, 3.0]
     );
 }
+
+#[test]
+fn a_diode_is_refused_rather_than_silently_dropped() {
+    // Stamping nothing would read as an open circuit and return a plausible
+    // number, which is the one failure mode worth an error of its own.
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::Diode {
+            a: 1,
+            b: 0,
+            is: 1e-12,
+            n: 1.0,
+        }],
+    };
+    assert_eq!(solve_dc(&netlist), Err(SolveError::Nonlinear { element: 0 }));
+}

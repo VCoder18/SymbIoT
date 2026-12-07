@@ -70,3 +70,60 @@ fn serde_roundtrip_preserves_the_solution() {
     let back: Netlist = serde_json::from_str(&json).unwrap();
     assert_eq!(solve_dc(&netlist).unwrap(), solve_dc(&back).unwrap());
 }
+
+#[test]
+fn a_diode_survives_the_wire_format() {
+    // The canvas sends this netlist through the IPC, so the diode has to be a
+    // tag the schema knows before the solver ever sees it.
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::Diode {
+                a: 1,
+                b: 0,
+                is: 1e-12,
+                n: 1.0,
+            },
+        ],
+    };
+    let json = serde_json::to_string(&netlist).unwrap();
+    let back: Netlist = serde_json::from_str(&json).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+    assert!(json.contains("\"kind\":\"diode\""));
+}
+
+#[test]
+fn a_diode_with_a_zero_saturation_current_is_rejected() {
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::Diode {
+            a: 1,
+            b: 0,
+            is: 0.0,
+            n: 1.0,
+        }],
+    };
+    assert_eq!(
+        netlist.validate(),
+        Err(SolveError::InvalidModel { element: 0 })
+    );
+}
+
+#[test]
+fn a_diode_with_a_zero_emission_coefficient_is_rejected() {
+    // `n` divides the exponent, so zero would make every voltage infinite.
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::Diode {
+            a: 1,
+            b: 0,
+            is: 1e-12,
+            n: 0.0,
+        }],
+    };
+    assert_eq!(
+        netlist.validate(),
+        Err(SolveError::InvalidModel { element: 0 })
+    );
+}
