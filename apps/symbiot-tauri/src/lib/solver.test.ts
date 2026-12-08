@@ -24,8 +24,12 @@ beforeEach(() => {
 describe("runTransient", () => {
   it("sends the timestep and step count alongside the netlist", async () => {
     invoke.mockResolvedValue([
-      [0, 0, 0],
-      [0, 10, 5],
+      { t_nanos: 0, x: [0, 0, 0, 0], currents: [0, 0, 0] },
+      {
+        t_nanos: 100000,
+        x: [0, 10, 5, -0.005],
+        currents: [-0.005, 0.005, 0.005],
+      },
     ]);
 
     const frames = await runTransient(divider, 1e-4, 100);
@@ -36,5 +40,7 @@ describe("runTransient", () => {
       steps: 100,
     });
     expect(frames).toHaveLength(2);
+    expect(frames[1].t_nanos).toBe(100000);
+    expect(frames[1].currents).toEqual([-0.005, 0.005, 0.005]);
   });
 });

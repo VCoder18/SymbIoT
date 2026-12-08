@@ -14,11 +14,21 @@ export async function solveSchematic(schematic: Schematic): Promise<Solved> {
   return invoke<Solved>("solve_schematic", { schematic });
 }
 
+/**
+ * One solved instant as the engine sends it: the clock in whole nanoseconds,
+ * the solution vector, and one current per element in netlist order.
+ */
+export interface Frame {
+  t_nanos: number;
+  x: number[];
+  currents: number[];
+}
+
 /** Integrates `steps` of `dt` seconds and returns `steps + 1` frames. */
 export async function runTransient(
   netlist: Netlist,
   dt: number,
   steps: number,
-): Promise<number[][]> {
-  return invoke<number[][]>("run_transient", { netlist, dt, steps });
+): Promise<Frame[]> {
+  return invoke<Frame[]>("run_transient", { netlist, dt, steps });
 }

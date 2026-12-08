@@ -14,8 +14,8 @@ fn rc_charge_curve() {
     let res = solve_transient(&netlist, 1e-4, 100).unwrap();
 
     // 10 steps x 100 us = 1 ms = 1 tau; 50 steps = 5 ms = 5 tau.
-    let got_1tau = res[10][2];
-    let got_5tau = res[50][2];
+    let got_1tau = res[10].x[2];
+    let got_5tau = res[50].x[2];
     let want_1tau: f64 = 10.0 * (1.0 - (-1.0_f64).exp());
     let want_5tau: f64 = 10.0 * (1.0 - (-5.0_f64).exp());
     assert!(
@@ -81,8 +81,8 @@ fn zero_farad_capacitor_is_an_open_circuit() {
         ],
     };
     let res = solve_transient(&netlist, 1e-4, 3).unwrap();
-    assert!((res[1][2] - 5.0).abs() < 1e-9, "got {} V", res[1][2]);
-    assert!((res[3][2] - 5.0).abs() < 1e-9, "got {} V", res[3][2]);
+    assert!((res[1].x[2] - 5.0).abs() < 1e-9, "got {} V", res[1].x[2]);
+    assert!((res[3].x[2] - 5.0).abs() < 1e-9, "got {} V", res[3].x[2]);
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn rl_current_follows_the_backward_euler_closed_form() {
         ],
     };
     let frames = solve_transient(&netlist, 1e-8, 100).unwrap();
-    let current = -frames[100][3];
+    let current = -frames[100].x[3];
 
     // Backward Euler on a first-order lag is i_n = i_inf(1 - (1/(1 + h/tau))^n),
     // and h/tau is 10 ns / 1 us = 0.01 here. Pinned to the rule, not the physics.
@@ -262,7 +262,22 @@ fn a_diode_netlist_simulates() {
     // The same 0.574191503 V guide 09 found for the operating point, now reached
     // through the time loop: the step's Newton has to settle before it is recorded.
     let frames = solve_transient(&diode_netlist(), 1e-6, 1).unwrap();
-    assert!((frames[1][2] - 0.574_191_503).abs() < 1e-6, "{}", frames[1][2]);
+    assert!(
+        (frames[1].x[2] - 0.574_191_503).abs() < 1e-6,
+        "{}",
+        frames[1].x[2]
+    );
+
+    // KCL, read from the frame: the source, the resistor and the diode all carry
+    // the same 4.4258 mA. The diode's current is the one no branch row holds, so
+    // this is the check that `currents_at` recovers it and not a neighbour's.
+    let current = frames[1].currents[1];
+    assert!((frames[1].currents[0] + current).abs() < 1e-15);
+    assert!(
+        (frames[1].currents[2] - current).abs() < 1e-15,
+        "diode {} vs resistor {current}",
+        frames[1].currents[2]
+    );
 }
 
 #[test]
@@ -286,8 +301,42 @@ fn a_diode_charges_a_capacitor_to_its_operating_point() {
         ],
     };
     let frames = solve_transient(&netlist, 1e-5, 1000).unwrap();
-    let last = frames[1000][2];
+    let last = frames[1000].x[2];
     assert!((last - 0.574_191_503).abs() < 1e-6, "settled at {last} V");
+}
+
+#[test]
+fn a_frame_carries_a_current_for_every_element() {
+    // The RL circuit again: the inductor's current is the one a solution vector
+    // cannot carry, and it has to agree with the source row that can.
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::Resistor { a: 1, b: 2, r: 1000.0 },
+            Element::Inductor { a: 2, b: 0, l: 1e-3 },
+        ],
+    };
+    let frames = solve_transient(&netlist, 1e-8, 100).unwrap();
+
+    assert_eq!(
+        frames[0].currents,
+        vec![0.0; 3],
+        "the rest frame carries no current"
+    );
+
+    let last = &frames[100];
+    assert_eq!(last.currents.len(), netlist.elements.len());
+
+    let inductor = last.currents[2];
+    assert!(inductor > 0.0 && inductor < 0.01, "{inductor} A");
+    assert!(
+        (last.currents[0] + inductor).abs() < 1e-12,
+        "source {} vs inductor {inductor}",
+        last.currents[0]
+    );
+    // The same number the closed form test reads as `-x[3]`, now read directly.
+    assert!((last.x[3] + inductor).abs() < 1e-12, "{} vs {inductor}", last.x[3]);
 }
 
 #[test]
@@ -308,4 +357,70 @@ fn an_unsettled_step_records_no_frame() {
         Err(SolveError::NoConvergence { iterations: 1 })
     );
     assert_eq!(recorder.frames.len(), 1, "only the cold frame was recorded");
+}
+
+#[test]
+fn a_branch_row_is_found_after_an_inductor_that_has_none() {
+    // The inductor is drawn before the source, so a walk over the drawn netlist
+    // for branch-carrying elements would hand the source the inductor's row. The
+    // step replaces the inductor and gives the source the first row instead.
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::Inductor { a: 1, b: 2, l: 1e-3 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::Resistor { a: 2, b: 0, r: 1000.0 },
+        ],
+    };
+    let frames = solve_transient(&netlist, 1e-8, 100).unwrap();
+    let last = &frames[100];
+
+    assert_eq!(last.x.len(), 4, "three nets and the one kept branch row");
+
+    let inductor = last.currents[0];
+    let source = last.currents[1];
+    let resistor = last.currents[2];
+    assert!(inductor > 0.0, "{inductor} A");
+    assert!((inductor - resistor).abs() < 1e-12, "{inductor} vs {resistor}");
+    assert!((source + inductor).abs() < 1e-12, "{source} vs {inductor}");
+    assert!((last.x[3] - source).abs() < 1e-12, "{} vs {source}", last.x[3]);
+}
+
+#[test]
+fn currents_follow_the_integrator_not_a_hard_coded_law() {
+    // Trapezoidal is where a device-law shortcut shows: the backward Euler
+    // expression for a capacitor's current is 5 % off at one tau, while a current
+    // read back from the companion keeps KCL exact.
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::Resistor { a: 1, b: 2, r: 1000.0 },
+            Element::Capacitor { a: 2, b: 0, c: 1e-6 },
+        ],
+    };
+    let mut recorder = VecRecorder::default();
+    let plan = Plan {
+        dt: Time::from_seconds(1e-4),
+        steps: 10,
+    };
+    simulate(&netlist, plan, &Trapezoidal, &mut recorder).unwrap();
+    let frames = recorder.frames;
+    let (last, previous) = (&frames[10], &frames[9]);
+
+    assert!((last.currents[0] + last.currents[1]).abs() < 1e-15);
+    assert!(
+        (last.currents[1] - last.currents[2]).abs() < 1e-15,
+        "resistor {} vs capacitor {}",
+        last.currents[1],
+        last.currents[2]
+    );
+
+    // What a re-derived device law would have said, and what the frame says.
+    let be_law = 1e-6 / 1e-4 * (last.x[2] - previous.x[2]);
+    assert!(
+        (last.currents[2] - be_law).abs() > 1e-4,
+        "trapezoidal agreed with the backward Euler law: {} vs {be_law}",
+        last.currents[2]
+    );
 }

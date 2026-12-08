@@ -7,6 +7,7 @@
 mod companion;
 mod integrator;
 mod newton;
+mod probe;
 mod state;
 mod time;
 mod run;
@@ -15,6 +16,7 @@ use symbiot_core::{Netlist, SolveError};
 
 pub use integrator::{BackwardEuler, Coefficients, Integrator, Trapezoidal};
 pub use newton::{solve_nonlinear, NewtonOptions};
+pub use probe::{capture, Probe, Trace};
 pub use run::{Frame, Plan, Recorder, VecRecorder};
 pub use time::Time;
 
@@ -69,30 +71,34 @@ pub fn simulate_with(
     recorder.record(Frame {
         t,
         x: vec![0.0; netlist.num_nodes + cold_step.num_branches()],
+        currents: vec![0.0; netlist.elements.len()],
     });
 
     for _ in 0..plan.steps {
         let x = newton::solve_with(netlist, &mut junction, options, |guess| {
             companion::step_netlist(netlist, &history, coefficients, guess)
         })?;
+        // Read the currents before the history moves:
+        // they belong to the step that was jsut solved, not the state that it leaves behind.
+        let currents = companion::currents_at(netlist, &x, &history, coefficients);
         history = companion::history_after(netlist, &history, &x, coefficients);
         t = t + plan.dt;
-        recorder.record(Frame { t, x });
+        recorder.record(Frame { t, x, currents });
     }
 
     Ok(())
 }
 
-/// Backward Euler at a fixed step, returning raw solution vectors: the `f64`
-/// entry point the Tauri command still speaks.
+/// Backward Euler at a fixed step, returning the frames themselves: the plain
+/// `(netlist, dt, steps)` entry point the Tauri command speaks.
 ///
 /// New code should call [`simulate`] with a [`Plan`]; this exists so the IPC
-/// signature and its four tests do not have to move in the same commit.
+/// keeps one signature while [`Frame`] grows.
 pub fn solve_transient(
     netlist: &Netlist,
     dt: f64,
     steps: usize,
-) -> Result<Vec<Vec<f64>>, SolveError> {
+) -> Result<Vec<Frame>, SolveError> {
     if !dt.is_finite() || dt <= 0.0 {
         return Err(SolveError::InvalidTimestep);
     }
@@ -107,7 +113,7 @@ pub fn solve_transient(
         &BackwardEuler,
         &mut recorder,
     )?;
-    Ok(recorder.frames.into_iter().map(|frame| frame.x).collect())
+    Ok(recorder.frames)
 }
 
 #[cfg(test)]

@@ -7,10 +7,18 @@ use crate::time::Time;
 /// `x` is exactly what `solve_dc` returns — ground at index 0, one voltage per
 /// net, then branch currents — so anything that understands a solution already
 /// understands a frame.
+///
+/// `currents` is one entry per element in netlist order, positive from `a` to `b`.
+/// It is here because the solution vector cannot answer "the current through element 7":
+/// a capacitor or a positive inductor in a step is a conductance,
+/// so its current is not one of the matrix unknowns and `x` never carries it.
+/// The solver has that curretn while it builds the step,
+/// so it writes it down instead of making every reader re-derive a companion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub t: Time,
     pub x: Vec<f64>,
+    pub currents: Vec<f64>,
 }
 
 /// A fixed number of steps of a fixed size.

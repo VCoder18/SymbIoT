@@ -33,6 +33,16 @@ pub struct Companion {
     pub i: f64,
 }
 
+impl Companion {
+    /// The terminal current of the element it stands in fr, positive `a` to `b`.
+    ///
+    /// The same expression that wrote the companion reads it back,
+    /// so the element's curretn and the matrix cannot disagree by a sign.
+    pub(crate) fn current(&self, v: f64) -> f64 {
+        self.g * v - self.i
+    }
+}
+
 /// The companion for `element`, or `None` when it has no state to remember.
 ///
 /// A zero-farad capacitor is skipped rather than turned into an infinite
@@ -147,7 +157,7 @@ pub fn history_after(
             };
             let (a, b) = element.nodes();
             let v = x[a] - x[b];
-            let i = companion.g * v - companion.i;
+            let i = companion.current(v);
             match *element {
                 Element::Capacitor { c, .. } => History {
                     q: v * c,
@@ -158,6 +168,48 @@ pub fn history_after(
                     f: v,
                 },
                 _ => History { q: 0.0, f: 0.0 }
+            }
+        })
+        .collect()
+}
+
+/// The current through every element at one solved instant, in netlist order.
+///
+/// That branch rows belong to the netlist the step solved, not to the one that was drawn:
+/// a positive inductor is a conductance there and has no row.
+/// The replacement rule below is the same `of` that built the step,
+/// so the counter and the matrix cannot disagree about which row is a source's
+pub(crate) fn currents_at(
+    netlist: &Netlist,
+    x: &[f64],
+    before: &[History],
+    k: Coefficients,
+) -> Vec<f64> {
+    let mut branch = netlist.num_nodes;
+    netlist
+        .elements
+        .iter()
+        .enumerate()
+        .map(|(slot, element)| {
+            let (a, b) = element.nodes();
+            let v = x[a] - x[b];
+            let companion = of(element, before[slot], k);
+            // A diode is always replaced in a step, even though `of` does not know about it.
+            let replaced = companion.is_some() || matches!(element, Element::Diode { .. });
+            
+            match *element {
+                // The only currents `x` carries directly.
+                Element::VoltageSource { .. } | Element::Inductor { .. } if !replaced => {
+                    let current = x[branch];
+                    branch += 1;
+                    current
+                }
+                Element::Resistor { r, .. } => v / r,
+                Element::Diode { is, n, .. } => diode_current(is, n, v),
+                Element::CurrentSource { i, .. } => i,
+                // A reactive element: the stamper placed a conductance,
+                // so the terminal current is the companion's, not the resistor's.
+                _ => companion.map_or(0.0, |comp| comp.current(v)),
             }
         })
         .collect()
