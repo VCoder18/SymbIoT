@@ -11,7 +11,7 @@ mod state;
 mod time;
 mod run;
 
-use symbiot_core::{solve_dc, Netlist, SolveError};
+use symbiot_core::{Netlist, SolveError};
 
 pub use integrator::{BackwardEuler, Coefficients, Integrator, Trapezoidal};
 pub use newton::{solve_nonlinear, NewtonOptions};
@@ -19,7 +19,7 @@ pub use run::{Frame, Plan, Recorder, VecRecorder};
 pub use time::Time;
 
 /// Integrates `netlist` for `plan.steps` steps, handing each solved instant to
-/// `recorder`.
+/// `recorder`, with the default Newton budget.
 ///
 /// Frame 0 is the initial condition, before any solve: every net at 0 V and an
 /// uncharged set of reactive elements. Each later frame is the solution one
@@ -34,6 +34,20 @@ pub fn simulate(
     method: &dyn Integrator,
     recorder: &mut dyn Recorder,
 ) -> Result<(), SolveError> {
+    simulate_with(netlist, plan, method, NewtonOptions::default(), recorder)
+}
+
+/// [`simulate`], with the iteration budget and tolerances the caller chose.
+///
+/// The settling rule matters as much as the step: a frame is recorded only after the step's last iteration settled,
+/// so an exhausted budget leaves the recorder with the frames it already had and nothing half-converged.
+pub fn simulate_with(
+    netlist: &Netlist,
+    plan: Plan,
+    method: &dyn Integrator,
+    options: NewtonOptions,
+    recorder: &mut dyn Recorder,
+) -> Result<(), SolveError> {
     netlist.validate()?;
 
     let dt = plan.dt.as_seconds();
@@ -44,19 +58,23 @@ pub fn simulate(
 
     let mut t = Time::ZERO;
     let mut history = state::cold(netlist.elements.len());
+    // One slot per element, as the history vector is. Only a diode's slot is read,
+    // and it starts at zero, so frame 0 really is the circuit at rest.
+    let mut junction = vec![0.0_f64; netlist.elements.len()];
 
     // The first frame has to be as wide as the solved ones,
-    // and a reactive element that became a conductance lost its branch row
-    // so the width comes from the companion netlist, not from the original.
-    let cold_step = companion::step_netlist(netlist, &history, coefficients);
+    // and a reactive element that became a conductance lost its branch row, so the width
+    // comes from the companion netlist, not from the original.
+    let cold_step = companion::step_netlist(netlist, &history, coefficients, &junction);
     recorder.record(Frame {
         t,
         x: vec![0.0; netlist.num_nodes + cold_step.num_branches()],
     });
 
     for _ in 0..plan.steps {
-        let step = companion::step_netlist(netlist, &history, coefficients);
-        let x = solve_dc(&step)?;
+        let x = newton::solve_with(netlist, &mut junction, options, |guess| {
+            companion::step_netlist(netlist, &history, coefficients, guess)
+        })?;
         history = companion::history_after(netlist, &history, &x, coefficients);
         t = t + plan.dt;
         recorder.record(Frame { t, x });

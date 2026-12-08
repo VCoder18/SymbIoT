@@ -1,0 +1,23 @@
+{
+  "name": "diode_forward",
+  "note": "5 V through 1 k into a diode: one step, so the answer is the operating point.",
+  "netlist": {
+    "num_nodes": 3,
+    "elements": [
+      { "kind": "voltage_source", "a": 1, "b": 0, "v": 5.0 },
+      { "kind": "resistor", "a": 1, "b": 2, "r": 1000.0 },
+      { "kind": "diode", "a": 2, "b": 0, "is": 1e-12, "n": 1.0 }
+    ]
+  },
+  "dt_nanos": 1000,
+  "steps": 1,
+  "probe": { "index": 2 },
+  "analytic": {
+    "kind": "diode_node",
+    "supply_volts": 5.0,
+    "r": 1000.0,
+    "is": 1e-12,
+    "n": 1.0
+  },
+  "tolerance": { "backward_euler": 1e-9, "trapezoidal": 1e-9 }
+}

@@ -1,5 +1,5 @@
 use super::*;
-use symbiot_core::THERMAL_VOLTAGE;
+use symbiot_core::{diode_current, THERMAL_VOLTAGE};
 
 const IS: f64 = 1e-12;
 const N: f64 = 1.0;

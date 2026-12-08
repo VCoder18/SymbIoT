@@ -7,14 +7,22 @@
 //! ```
 //!
 //! The stamper already places both halves — a conductance and a current source
-//! — so no part of the matrix knows this step exists.
+//! — so no part of the matrix knows this step exists. A diode at one guess of its junction voltage has the same shape,
+//! which is why it is linearised here too and not in the matrix.
 
-use symbiot_core::{Element, Netlist};
+use symbiot_core::{diode_conductance, diode_current, Element, Netlist};
 
 use crate::integrator::Coefficients;
 use crate::state::History;
 
-/// The linear stand-in for one reactive element at one step.
+/// A conductance no device may fall below.
+///
+/// A reverse-biased diode's incremental conductance underflows to zero within a few tens of volts,
+/// and `1/0` is not a resistance the stamper will accept.
+/// One picosiemens is small enough to be leakage and large enough to stay finite.
+const GMIN: f64 = 1e-12;
+
+/// The linear stand-in for one element at one step.
 ///
 /// The element's terminal current, positive from `a` to `b`, is `g * v - i`,
 /// with `v` the voltage applied across it. That is the same sign convention the
@@ -25,7 +33,7 @@ pub struct Companion {
     pub i: f64,
 }
 
-/// The companion for `element`, or `None` when it stores no state.
+/// The companion for `element`, or `None` when it has no state to remember.
 ///
 /// A zero-farad capacitor is skipped rather than turned into an infinite
 /// resistance — it is an open circuit, and it is already one because a capacitor
@@ -49,40 +57,73 @@ fn of(element: &Element, before: History, k: Coefficients) -> Option<Companion> 
     }
 }
 
-/// The netlist to solve for one step.
+/// The tangent of a diode at junction voltage `v`, as `i = g * v - i_eq`.
 ///
-/// Each reactive element's own slot becomes its conductance, so slot indices are
-/// untouched and `ShortCircuit { element }` still names the element you drew. The
-/// matching current sources are all appended after the last original element,
-/// for the same reason.
-pub fn step_netlist(netlist: &Netlist, history: &[History], k: Coefficients) -> Netlist {
-    let mut elements: Vec<Element> = Vec::new();
+/// Same shape as a recursive companion, so the stamper places it with no special case.
+/// `GMIN` floors the conductance, and because `i_eq = g * v - i(v)` is built from the same `g`
+/// the leak cancels at the fixed point: it changes the path the iteration takes, never the answer it lands on.
+fn diode_tangent(is: f64, n: f64, v: f64) -> Companion {
+    let g = diode_conductance(is, n, v) + GMIN;
+    Companion { g, i: g * v - diode_current(is, n, v) }
+}
+
+/// The tangent of `element` at junction voltage `v`, or `None` when it has none.
+///
+/// The one place that turns a diode into a linear element,
+/// so the operating point and the time step cannot disagree about the sign or the floor.
+pub(crate) fn diode_companion(element: &Element, v: f64) -> Option<Companion> {
+    let Element::Diode { is, n, .. } = *element else { return None };
+    Some(diode_tangent(is, n, v))
+}
+
+/// The netlist to solve for one step, with every diode held at `junction`.
+///
+/// Each replaced element's own slot becomes its conductance,
+/// so slot indices are untouched and `ShortCircuit { element }` still names the element you drew.
+/// The matching current sources are all appended after the last original element,
+/// for the same reason. `junction` has one slot per element, like `history`; only a diode's slot is read.
+pub fn step_netlist(
+    netlist: &Netlist,
+    history: &[History],
+    k: Coefficients,
+    junction: &[f64],
+) -> Netlist {
+    replaced(netlist, |slot, element| {
+        diode_companion(element, junction[slot]).or_else(|| of(element, history[slot], k))
+    })
+}
+
+/// Rebuilds `netlist` with a companion in the slot of every element `companion_at` answers for.
+///
+/// One replacement path for both kinds of companion: reactive state and diode tangents differ only in which slot returns `Some`.
+/// Keeping it in one place is what keeps the two from drifting apart.
+pub(crate) fn replaced(
+    netlist: &Netlist,
+    mut companion_at: impl FnMut(usize, &Element) -> Option<Companion>,
+) -> Netlist {
+    let mut elements = Vec::with_capacity(netlist.elements.len() + 4);
     let mut sources: Vec<Element> = Vec::new();
 
     for (slot, element) in netlist.elements.iter().enumerate() {
-        match of(element, history[slot], k) {
-            None => elements.push(element.clone()),
-            Some(companion) => {
-                let (a, b) = element.nodes();
-                elements.push(Element::Resistor {
-                    a,
-                    b,
-                    r: 1.0 / companion.g,
-                });
-                sources.push(Element::CurrentSource {
-                    a,
-                    b,
-                    i: companion.i,
-                });
-            }
-        }
+        let Some(companion) = companion_at(slot, element) else {
+            elements.push(element.clone());
+            continue;
+        };
+        let (a, b) = element.nodes();
+        elements.push(Element::Resistor {
+            a,
+            b,
+            r: 1.0 / companion.g,
+        });
+        sources.push(Element::CurrentSource {
+            a,
+            b,
+            i: companion.i,
+        });
     }
     elements.extend(sources);
-
-    Netlist {
-        num_nodes: netlist.num_nodes, 
-        elements
-    }
+    
+    Netlist { num_nodes: netlist.num_nodes, elements }
 }
 
 /// The history after the step, read from the solved vector.

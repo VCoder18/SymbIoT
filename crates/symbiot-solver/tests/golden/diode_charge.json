@@ -1,0 +1,24 @@
+{
+  "name": "diode_charge",
+  "note": "5 V through 1 k into 1 uF in parallel with a diode: the node settles on the junction, however it got there.",
+  "netlist": {
+    "num_nodes": 3,
+    "elements": [
+      { "kind": "voltage_source", "a": 1, "b": 0, "v": 5.0 },
+      { "kind": "resistor", "a": 1, "b": 2, "r": 1000.0 },
+      { "kind": "capacitor", "a": 2, "b": 0, "c": 1e-6 },
+      { "kind": "diode", "a": 2, "b": 0, "is": 1e-12, "n": 1.0 }
+    ]
+  },
+  "dt_nanos": 10000,
+  "steps": 1000,
+  "probe": { "index": 2 },
+  "analytic": {
+    "kind": "diode_node",
+    "supply_volts": 5.0,
+    "r": 1000.0,
+    "is": 1e-12,
+    "n": 1.0
+  },
+  "tolerance": { "backward_euler": 1e-6, "trapezoidal": 1e-6 }
+}

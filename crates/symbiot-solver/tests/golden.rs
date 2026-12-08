@@ -14,7 +14,13 @@ use symbiot_solver::{simulate, BackwardEuler, Integrator, Plan, Time, Trapezoida
 
 /// The cases the harness knows about. A file that is not named here is not run
 /// so a case is either judged or absent - never silently skipped.
-const CASES: [&str; 3] = ["rc_charge", "rl_current", "rlc_series"];
+const CASES: [&str; 5] = [
+    "diode_charge",
+    "diode_forward",
+    "rc_charge",
+    "rl_current",
+    "rlc_series",
+];
 
 /// Where the value under test is read from.
 #[derive(Debug, Deserialize)]
@@ -42,6 +48,32 @@ enum Analytic {
     /// The first overshoot of a second-order step:
     /// `final_value * (a + exp(-pi z / sqrt(1 - z^2)))`
     Overshoot { final_value: f64, damping_ratio: f64 },
+    /// The junction of a diode fed from `supply_volts` through `r` ohms:
+    /// the root of `(supply - v)/r = is * (exp(v / nVt) - 1)`, found by bisection.
+    DiodeNode {
+        supply_volts: f64,
+        r: f64,
+        is: f64,
+        n: f64,
+    }
+}
+
+/// The junction of a diode fed from `supply_volts` through `r` ohms, in closed form:
+/// the root of `(supply - v)/r = is * (exp(v / nVt) - 1)`, 
+/// bracketed between the supply and ground and bisected.
+/// Newton finds the same root by a different method, so a bisection that cannot share its bug is the reference.
+fn diode_junction(supply_volts: f64, r: f64, is: f64, n: f64) -> f64 {
+    let residual = |v: f64| (supply_volts - v) / r - symbiot_core::diode_current(is, n, v);
+    let (mut low, mut high) = (supply_volts.min(0.0), supply_volts.max(0.0));
+    for _ in 0..200 {
+        let mid = 0.5 * (low + high);
+        if residual(mid) > 0.0 {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    0.5 * (low + high)
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,13 +137,19 @@ impl Case {
                 let decay = (-std::f64::consts::PI * damping_ratio / root).exp();
                 final_value * (1.0 + decay)
             }
+            Analytic::DiodeNode {
+                supply_volts,
+                r,
+                is,
+                n,
+            } => diode_junction(supply_volts, r, is, n),
         }
     }
 
     fn measured(&self, frames: &[Vec<f64>]) -> f64 {
         let read = |frame: &[f64]| self.probe.scale * frame[self.probe.index];
         match self.analytic {
-            Analytic::FirstOrder { .. } => read(&frames[self.steps]),
+            Analytic::FirstOrder { .. } | Analytic::DiodeNode { .. } => read(&frames[self.steps]),
             Analytic::Overshoot { .. } => frames
                 .iter()
                 .map(|frame| read(frame))

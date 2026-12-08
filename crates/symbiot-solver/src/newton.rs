@@ -6,15 +6,10 @@
 //! which is why the device law and the matrix never have to know about each other.
 
 use symbiot_core::{
-    diode_conductance, diode_current, diode_limit, solve_dc, Element, Netlist, SolveError,
+    diode_limit, solve_dc, Element, Netlist, SolveError,
 };
 
-/// A conductance no diode may fall below.
-///
-/// A reverse-biased diode's incremental conductance underflows to zero within a few tens of volts,
-/// and `1/0` is not a resistance the stamper will accept.
-/// One picosiemens is small enough to be leakage and large enough to stay finite.
-const GMIN: f64 = 1e-12;
+use crate::companion;
 
 /// When to stop, and how close is close enough.
 #[derive(Debug, Clone, Copy)]
@@ -47,14 +42,31 @@ pub fn solve_nonlinear(netlist: &Netlist, options: NewtonOptions) -> Result<Vec<
     // index whether or not that element is a diode.
     let mut junction = vec![0.0_f64; netlist.elements.len()];
 
-    for _ in 0..options.max_iterations {
-        let linear = linearise(netlist, &junction);
-        let x = solve_dc(&linear)?;
+    solve_with(netlist, &mut junction, options, |guess| {
+        linearise(netlist, guess)
+    })
+}
 
+/// Walks `junction` until no slot moves, then returns the solution that settled it.
+///
+/// `junction` is the starting guess and is left holding the final one,
+/// so a caller stepping through time can start each step from the answer before it instead of from rest.
+/// `linearise` builds the netlist to solve for a given guess —
+/// a diode's tangent, plus whatever else that caller's step needs.
+pub(crate) fn solve_with(
+    netlist: &Netlist,
+    junction: &mut [f64],
+    options: NewtonOptions,
+    mut linearise: impl FnMut(&[f64]) -> Netlist,
+) -> Result<Vec<f64>, SolveError> {
+    for _ in 0..options.max_iterations {
+        let x = solve_dc(&linearise(junction))?;
+        
         let mut settled = true;
         for (slot, element) in netlist.elements.iter().enumerate() {
             let Element::Diode { a, b, is, n } = element else { continue };
-            // The solved voltage can be far past anything physical on the first pass, so it is the limited value that becomes the next guess.
+            // The solved voltage can be far past anything physical on the first pass,
+            // so it is the limited value that becomes the next guess.
             let next = diode_limit(*is, *n, junction[slot], x[*a] - x[*b]);
             if (next - junction[slot]).abs() > options.abstol + options.reltol * next.abs() {
                 settled = false;
@@ -73,39 +85,12 @@ pub fn solve_nonlinear(netlist: &Netlist, options: NewtonOptions) -> Result<Vec<
 
 /// The netlist with every diode replaced by its tangent at `junction`.
 ///
-/// Same shape as the reactive companions: a conductance in the element's own slot and a current source appended after the last element,
-/// so slot indices survive and `Nonlinear { element }` still names the diode you drew.
+/// Unlike a step, this leaves reactive elements alone:
+/// an operating point has no history to integrate, so a capacitor stays the open circuit it stamps as.
 fn linearise(netlist: &Netlist, junction: &[f64]) -> Netlist {
-    let mut elements = Vec::with_capacity(netlist.elements.len() + 4);
-    let mut sources = Vec::new();
-
-    for (slot, element) in netlist.elements.iter().enumerate() {
-        let Element::Diode { a, b, is, n } = element else {
-            elements.push(element.clone());
-            continue;
-        };
-        let v = junction[slot];
-        let g = diode_conductance(*is, *n, v) + GMIN;
-        // The tangent through (v, i(v)), written as `i = g * v - i_eq`,
-        // so the existing stamper places it with no special case.
-        let i_eq = g * v - diode_current(*is, *n, v);
-        elements.push(Element::Resistor {
-            a: *a,
-            b: *b,
-            r: 1.0 / g
-        });
-        sources.push(Element::CurrentSource {
-            a: *a,
-            b: *b,
-            i: i_eq
-        });
-    }
-    elements.extend(sources);
-
-    Netlist {
-        num_nodes: netlist.num_nodes,
-        elements
-    }
+    companion::replaced(netlist, |slot, element| {
+        companion::diode_companion(element, junction[slot])
+    })
 }
 
 #[cfg(test)]

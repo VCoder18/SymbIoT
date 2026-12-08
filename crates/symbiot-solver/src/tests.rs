@@ -235,3 +235,77 @@ fn a_step_shorter_than_a_nanosecond_is_rejected() {
     );
     assert!(recorder.frames.is_empty(), "a rejected run records nothing");
 }
+
+
+fn diode_netlist() -> Netlist {
+    Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::Resistor {
+                a: 1,
+                b: 2,
+                r: 1000.0,
+            },
+            Element::Diode {
+                a: 2,
+                b: 0,
+                is: 1e-12,
+                n: 1.0,
+            },
+        ],
+    }
+}
+
+#[test]
+fn a_diode_netlist_simulates() {
+    // The same 0.574191503 V guide 09 found for the operating point, now reached
+    // through the time loop: the step's Newton has to settle before it is recorded.
+    let frames = solve_transient(&diode_netlist(), 1e-6, 1).unwrap();
+    assert!((frames[1][2] - 0.574_191_503).abs() < 1e-6, "{}", frames[1][2]);
+}
+
+#[test]
+fn a_diode_charges_a_capacitor_to_its_operating_point() {
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::Resistor {
+                a: 1,
+                b: 2,
+                r: 1000.0,
+            },
+            Element::Capacitor { a: 2, b: 0, c: 1e-6 },
+            Element::Diode {
+                a: 2,
+                b: 0,
+                is: 1e-12,
+                n: 1.0,
+            },
+        ],
+    };
+    let frames = solve_transient(&netlist, 1e-5, 1000).unwrap();
+    let last = frames[1000][2];
+    assert!((last - 0.574_191_503).abs() < 1e-6, "settled at {last} V");
+}
+
+#[test]
+fn an_unsettled_step_records_no_frame() {
+    // The diode cannot settle on one iteration from rest, so the step must fail
+    // before a frame is written: a recorder never sees a half-converged answer.
+    let tight = NewtonOptions {
+        max_iterations: 1,
+        ..NewtonOptions::default()
+    };
+    let mut recorder = VecRecorder::default();
+    let plan = Plan {
+        dt: Time::from_seconds(1e-6),
+        steps: 3,
+    };
+    assert_eq!(
+        simulate_with(&diode_netlist(), plan, &BackwardEuler, tight, &mut recorder),
+        Err(SolveError::NoConvergence { iterations: 1 })
+    );
+    assert_eq!(recorder.frames.len(), 1, "only the cold frame was recorded");
+}
