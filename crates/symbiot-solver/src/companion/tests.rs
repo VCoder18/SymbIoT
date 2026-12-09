@@ -72,7 +72,7 @@ fn a_diode_is_replaced_by_its_tangent_in_the_slot_it_occupied() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
             Element::Diode {
                 a: 1,
                 b: 0,
@@ -106,7 +106,7 @@ fn a_diode_adds_no_branch_to_the_solution() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
             Element::Diode {
                 a: 1,
                 b: 0,

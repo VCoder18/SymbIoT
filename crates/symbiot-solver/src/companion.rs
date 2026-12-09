@@ -129,6 +129,7 @@ pub(crate) fn replaced(
             a,
             b,
             i: companion.i,
+            waveform: None,
         });
     }
     elements.extend(sources);

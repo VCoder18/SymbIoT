@@ -8,7 +8,7 @@ fn current_into_a_diode(amps: f64) -> Netlist {
     Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::CurrentSource { a: 1, b: 0, i: amps },
+            Element::CurrentSource { a: 1, b: 0, i: amps, waveform: None },
             Element::Diode {
                 a: 1,
                 b: 0,
@@ -23,7 +23,7 @@ fn resistor_and_diode() -> Netlist {
     Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
             Element::Resistor {
                 a: 1,
                 b: 2,
@@ -91,7 +91,7 @@ fn a_reverse_biased_diode_still_solves() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: -20.0 },
+            Element::VoltageSource { a: 1, b: 0, v: -20.0, waveform: None },
             Element::Diode {
                 a: 1,
                 b: 0,
@@ -109,7 +109,7 @@ fn a_circuit_without_a_diode_returns_the_linear_answer() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor {
                 a: 1,
                 b: 2,

@@ -8,7 +8,7 @@ fn rc() -> Netlist {
     Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Capacitor { a: 2, b: 0, c: 1e-6 },
         ],

@@ -3,6 +3,8 @@
  * `symbiot_core::schematic`. Nothing here is a net index — numbering is Rust's
  * business, and `pin.index` is a position on the component.
  */
+import type { Waveform } from "./netlist";
+
 export type Kind =
   | "resistor"
   | "capacitor"
@@ -20,6 +22,8 @@ export interface Component {
   id: string;
   kind: Kind;
   value: number;
+  /** The shape the source follows in time; `value` is then the level it swings around. */
+  waveform?: Waveform;
 }
 
 export interface Wire {

@@ -16,7 +16,7 @@ fn zero_ohm_resistor_is_rejected() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 0, r: 0.0 },
         ],
     };
@@ -49,8 +49,8 @@ fn branch_count_covers_sources_and_inductors() {
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Inductor { a: 1, b: 2, l: 1e-3 },
             Element::Capacitor { a: 2, b: 0, c: 1e-6 },
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
-            Element::CurrentSource { a: 2, b: 0, i: 0.01 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
+            Element::CurrentSource { a: 2, b: 0, i: 0.01, waveform: None },
         ],
     };
     assert_eq!(netlist.num_branches(), 2);
@@ -61,7 +61,7 @@ fn serde_roundtrip_preserves_the_solution() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Resistor { a: 2, b: 0, r: 1000.0 },
         ],
@@ -78,7 +78,7 @@ fn a_diode_survives_the_wire_format() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
             Element::Diode {
                 a: 1,
                 b: 0,
@@ -126,4 +126,93 @@ fn a_diode_with_a_zero_emission_coefficient_is_rejected() {
         netlist.validate(),
         Err(SolveError::InvalidModel { element: 0 })
     );
+}
+
+#[test]
+fn an_instant_folds_the_shape_into_the_value() {
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::VoltageSource {
+            a: 1,
+            b: 0,
+            v: 2.5,
+            waveform: Some(Box::new(Waveform::Square { amplitude: 2.5, frequency: 1e3, duty: 0.5 })),
+        }],
+    };
+
+    let high = netlist.at(0.25e-3);
+    assert_eq!(high.elements[0].branch_voltage(), Some(5.0));
+    assert!(high.elements[0].waveform().is_none());
+
+    let low = netlist.at(0.75e-3);
+    assert_eq!(low.elements[0].branch_voltage(), Some(0.0));
+}
+
+#[test]
+fn an_instant_keeps_the_shape_of_the_circuit() {
+    let drawn = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 2.5,
+                waveform: Some(Box::new(Waveform::Sine { amplitude: 2.5, frequency: 1e3, phase: 0.0 })),
+            },
+            Element::Resistor { a: 1, b: 2, r: 1000.0 },
+            Element::Capacitor { a: 2, b: 0, c: 100e-9 },
+        ],
+    };
+    let mut instant = Netlist { num_nodes: 0, elements: vec![] };
+
+    drawn.at_into(0.25e-3, &mut instant);
+
+    // Same nets, same slots, same branch rows: only the source's number moved.
+    assert_eq!(instant.num_nodes, drawn.num_nodes);
+    assert_eq!(instant.elements.len(), drawn.elements.len());
+    assert_eq!(instant.num_branches(), drawn.num_branches());
+    assert_eq!(instant.elements[1].nodes(), drawn.elements[1].nodes());
+    // 2.5 + 2.5 * sin(pi/2) = 5 V
+    let peak = instant.elements[0].branch_voltage().unwrap();
+    assert!((peak - 5.0).abs() < 1e-12, "{peak}");
+
+    // Refilling the same netlist is the same slot count and the next instant.
+    drawn.at_into(0.75e-3, &mut instant);
+    let trough = instant.elements[0].branch_voltage().unwrap();
+    assert!(trough.abs() < 1e-12, "{trough}");
+    assert_eq!(instant.elements.len(), 3);
+}
+
+#[test]
+fn a_plain_source_writes_no_waveform_key() {
+    // The wire format has to stay readable by a reader that has never heard of
+    // waveforms, so the absent shape is absent rather than `null`.
+    let element = Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None };
+    assert_eq!(
+        serde_json::to_string(&element).unwrap(),
+        r#"{"kind":"voltage_source","a":1,"b":0,"v":5.0}"#
+    );
+}
+
+#[test]
+fn a_waveform_survives_the_wire_format() {
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::VoltageSource {
+            a: 1,
+            b: 0,
+            v: 2.5,
+            waveform: Some(Box::new(Waveform::Square {
+                amplitude: 2.5,
+                frequency: 1000.0,
+                duty: 0.5,
+            })),
+        }],
+    };
+
+    let json = serde_json::to_string(&netlist).unwrap();
+    assert!(json.contains(r#""waveform":{"kind":"square""#), "{json}");
+
+    let back: Netlist = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.elements[0].waveform(), netlist.elements[0].waveform());
 }

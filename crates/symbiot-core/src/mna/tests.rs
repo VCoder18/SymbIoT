@@ -1,4 +1,5 @@
 use super::*;
+use crate::waveform::Waveform;
 
 #[test]
 fn voltage_divider() {
@@ -6,7 +7,7 @@ fn voltage_divider() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Resistor { a: 2, b: 0, r: 1000.0 },
         ],
@@ -21,7 +22,7 @@ fn current_source() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::CurrentSource { a: 1, b: 0, i: 0.01 },
+            Element::CurrentSource { a: 1, b: 0, i: 0.01, waveform: None },
             Element::Resistor { a: 1, b: 0, r: 100.0 },
         ],
     };
@@ -45,7 +46,7 @@ fn inductor_is_a_short_at_dc() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Inductor { a: 2, b: 0, l: 1e-3 },
         ],
@@ -65,8 +66,8 @@ fn conflicting_voltage_sources_are_singular() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
-            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
         ],
     };
     assert!(matches!(
@@ -80,7 +81,7 @@ fn current_source_into_open_node_is_singular() {
     // Current has nowhere to go: the node row is all zeros.
     let netlist = Netlist {
         num_nodes: 2,
-        elements: vec![Element::CurrentSource { a: 1, b: 0, i: 0.01 }],
+        elements: vec![Element::CurrentSource { a: 1, b: 0, i: 0.01, waveform: None }],
     };
     assert_eq!(solve_dc(&netlist), Err(SolveError::Singular { index: 1 }));
 }
@@ -92,7 +93,7 @@ fn source_branch_current_is_reported() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Resistor { a: 2, b: 0, r: 1000.0 },
         ],
@@ -113,7 +114,7 @@ fn branches_follow_netlist_order() {
         num_nodes: 3,
         elements: vec![
             Element::Inductor { a: 1, b: 2, l: 1e-3 },
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 2, b: 0, r: 1000.0 },
         ],
     };
@@ -154,7 +155,7 @@ fn solve_dc_with_uses_the_supplied_linear_solver() {
     }
     let netlist = Netlist {
         num_nodes: 3,
-        elements: vec![Element::VoltageSource { a: 1, b: 0, v: 10.0 }],
+        elements: vec![Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None }],
     };
     assert_eq!(
         solve_dc_with(&netlist, &Fixed).unwrap(),
@@ -176,4 +177,20 @@ fn a_diode_is_refused_rather_than_silently_dropped() {
         }],
     };
     assert_eq!(solve_dc(&netlist), Err(SolveError::Nonlinear { element: 0 }));
+}
+
+#[test]
+fn a_source_that_still_has_a_shape_is_refused_rather_than_read_as_its_level() {
+    // The held level is not the answer at any instant, so stamping it would answer
+    // for a time nobody named. The caller names one with `Netlist::at`.
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::VoltageSource {
+            a: 1,
+            b: 0,
+            v: 2.5,
+            waveform: Some(Box::new(Waveform::Square { amplitude: 2.5, frequency: 1e3, duty: 0.5 })),
+        }],
+    };
+    assert_eq!(solve_dc(&netlist), Err(SolveError::TimeVarying { element: 0 }));
 }

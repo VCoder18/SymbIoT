@@ -60,9 +60,14 @@ pub fn simulate_with(
 
     let mut t = Time::ZERO;
     let mut history = state::cold(netlist.elements.len());
+
     // One slot per element, as the history vector is. Only a diode's slot is read,
     // and it starts at zero, so frame 0 really is the circuit at rest.
     let mut junction = vec![0.0_f64; netlist.elements.len()];
+
+    // The circuit as it stands at the step being solved.
+    // Built once and refilled, because a fresh netlist per step would be a fresh allocation per step.
+    let mut instant = netlist.clone();
 
     // The first frame has to be as wide as the solved ones,
     // and a reactive element that became a conductance lost its branch row, so the width
@@ -75,14 +80,20 @@ pub fn simulate_with(
     });
 
     for _ in 0..plan.steps {
-        let x = newton::solve_with(netlist, &mut junction, options, |guess| {
-            companion::step_netlist(netlist, &history, coefficients, guess)
+        // The step lands on its end instant,
+        // so that is the instant the osurces are read at: one evaluation per step, stamped as a constant.
+        // An edge that falls inside a step therefore applies to the whole step,
+        // which is at most one `dt` early, the price of a uniform step, piad until a breakpoint can move the clock.
+        t = t + plan.dt;
+        netlist.at_into(t.as_seconds(), &mut instant);
+
+        let x = newton::solve_with(&instant, &mut junction, options, |guess| {
+            companion::step_netlist(&instant, &history, coefficients, guess)
         })?;
         // Read the currents before the history moves:
         // they belong to the step that was jsut solved, not the state that it leaves behind.
-        let currents = companion::currents_at(netlist, &x, &history, coefficients);
-        history = companion::history_after(netlist, &history, &x, coefficients);
-        t = t + plan.dt;
+        let currents = companion::currents_at(&instant, &x, &history, coefficients);
+        history = companion::history_after(&instant, &history, &x, coefficients);
         recorder.record(Frame { t, x, currents });
     }
 

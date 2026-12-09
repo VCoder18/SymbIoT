@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::SolveError;
+use crate::waveform::Waveform;
 
 /// One element, addressed by net index rather than by coordinate or pin.
 ///
@@ -155,7 +156,7 @@ impl Netlist {
             num_nodes: self.num_nodes,
             elements: Vec::with_capacity(self.elements.len()),
         };
-        self.at_into(t, &mut instant.elements);
+        self.at_into(t, &mut instant);
         instant
     }
 

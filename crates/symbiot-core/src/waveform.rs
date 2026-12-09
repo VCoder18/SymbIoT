@@ -50,7 +50,7 @@ pub enum Waveform {
 impl Waveform {
     /// The shape's value at `t` seconds, in `[-amplitude, +amplitude]`.
     pub fn value(&self, t: f64) -> f64 {
-        match self {
+        match *self {
             Waveform::Sine {
                 amplitude,
                 frequency,

@@ -13,6 +13,7 @@ fn part(id: &str, kind: Kind, value: f64) -> Component {
         id: id.to_string(),
         kind,
         value,
+        waveform: None,
     }
 }
 
@@ -156,4 +157,33 @@ fn a_ground_symbol_with_no_wire_is_legal() {
 
     assert_eq!(built.pin_to_net[&pin("spare", 0)], 0);
     assert_eq!(built.netlist.num_nodes, 3);
+}
+
+#[test]
+fn a_waveform_on_a_resistor_is_refused() {
+    // Dropping it would make the drawing and the run disagree about the same part.
+    let mut schematic = divider();
+    schematic.components[1].waveform = Some(Waveform::Square { amplitude: 1.0, frequency: 1e3, duty: 0.5 });
+
+    assert_eq!(
+        build(&schematic).unwrap_err(),
+        BuildError::WaveformOnPassive("r1".to_string())
+    );
+}
+
+#[test]
+fn a_waveform_reaches_the_netlist_it_was_drawn_on() {
+    let mut schematic = divider();
+    schematic.components[0].value = 2.5;
+    schematic.components[0].waveform = Some(Waveform::Square { amplitude: 2.5, frequency: 1e3, duty: 0.5 });
+
+    let built = build(&schematic).unwrap();
+    let source = built.netlist.elements[0].waveform().unwrap();
+
+    assert_eq!(
+        *source,
+        Waveform::Square { amplitude: 2.5, frequency: 1e3, duty: 0.5 }
+    );
+    // The level it swings around is still the value that was drawn.
+    assert_eq!(built.netlist.elements[0].branch_voltage(), Some(2.5));
 }

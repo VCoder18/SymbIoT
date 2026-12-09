@@ -33,7 +33,7 @@ impl From<Frame> for WireFrame {
 #[tauri::command]
 fn solve_schematic(schematic: Schematic) -> Result<Solved, String> {
     let built = build(&schematic).map_err(|error| error.to_string())?;
-    let voltages = solve_dc(&built.netlist).map_err(|error| error.to_string())?;
+    let voltages = solve_dc(&built.netlist.at(0.0)).map_err(|error| error.to_string())?;
     let pin_to_net = built
         .pin_to_net
         .into_iter()

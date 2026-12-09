@@ -1,12 +1,12 @@
 use super::*;
-use symbiot_core::Element;
+use symbiot_core::{Element, Waveform};
 
 #[test]
 fn rc_charge_curve() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Capacitor { a: 2, b: 0, c: 1e-6 },
         ],
@@ -54,7 +54,7 @@ fn rejects_non_positive_timestep() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 0, r: 1000.0 },
         ],
     };
@@ -74,7 +74,7 @@ fn zero_farad_capacitor_is_an_open_circuit() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Resistor { a: 2, b: 0, r: 1000.0 },
             Element::Capacitor { a: 2, b: 0, c: 0.0 },
@@ -90,7 +90,7 @@ fn rejects_an_unstampable_netlist_before_stepping() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 0, r: 0.0 },
         ],
     };
@@ -109,7 +109,7 @@ fn rl_current_follows_the_backward_euler_closed_form() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Inductor { a: 2, b: 0, l: 1e-3 },
         ],
@@ -143,7 +143,7 @@ fn trapezoidal_is_closer_to_the_rc_curve_than_backward_euler() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Capacitor { a: 2, b: 0, c: 1e-6 },
         ],
@@ -193,7 +193,7 @@ fn frames_are_stamped_from_zero_and_sized_like_a_solution() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Capacitor { a: 2, b: 0, c: 1e-6 },
         ],
@@ -220,7 +220,7 @@ fn a_step_shorter_than_a_nanosecond_is_rejected() {
     let netlist = Netlist {
         num_nodes: 2,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 0, r: 1000.0 },
         ],
     };
@@ -241,7 +241,7 @@ fn diode_netlist() -> Netlist {
     Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
             Element::Resistor {
                 a: 1,
                 b: 2,
@@ -285,7 +285,7 @@ fn a_diode_charges_a_capacitor_to_its_operating_point() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 5.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
             Element::Resistor {
                 a: 1,
                 b: 2,
@@ -312,7 +312,7 @@ fn a_frame_carries_a_current_for_every_element() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Inductor { a: 2, b: 0, l: 1e-3 },
         ],
@@ -368,7 +368,7 @@ fn a_branch_row_is_found_after_an_inductor_that_has_none() {
         num_nodes: 3,
         elements: vec![
             Element::Inductor { a: 1, b: 2, l: 1e-3 },
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 2, b: 0, r: 1000.0 },
         ],
     };
@@ -394,7 +394,7 @@ fn currents_follow_the_integrator_not_a_hard_coded_law() {
     let netlist = Netlist {
         num_nodes: 3,
         elements: vec![
-            Element::VoltageSource { a: 1, b: 0, v: 10.0 },
+            Element::VoltageSource { a: 1, b: 0, v: 10.0, waveform: None },
             Element::Resistor { a: 1, b: 2, r: 1000.0 },
             Element::Capacitor { a: 2, b: 0, c: 1e-6 },
         ],
@@ -423,4 +423,77 @@ fn currents_follow_the_integrator_not_a_hard_coded_law() {
         "trapezoidal agreed with the backward Euler law: {} vs {be_law}",
         last.currents[2]
     );
+}
+
+#[test]
+fn a_square_source_drives_the_step_it_lands_on() {
+    // Resistor only, so every frame is algebraic: net 1 is the source at that instant.
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 2.5,
+                waveform: Some(Box::new(Waveform::Square { amplitude: 2.5, frequency: 1e3, duty: 0.6 })),
+            },
+            Element::Resistor { a: 1, b: 0, r: 1000.0 },
+        ],
+    };
+
+    let frames = solve_transient(&netlist, 100e-6, 10).unwrap();
+
+    // Frame 0 is the circuit at rest, not a solve: its source has no instant yet.
+    assert_eq!(frames[0].x[1], 0.0);
+    // High for the first 600 us of each millisecond, low for the rest.
+    for frame in &frames[1..=5] {
+        assert!((frame.x[1] - 5.0).abs() < 1e-9, "t={:?} v={}", frame.t, frame.x[1]);
+    }
+    // Low until the period ends; 1 ms is the next period's first instant.
+    for frame in &frames[6..10] {
+        assert!(frame.x[1].abs() < 1e-9, "t={:?} v={}", frame.t, frame.x[1]);
+    }
+}
+
+#[test]
+fn an_rc_follows_a_step_from_the_source() {
+    // A pulse that rises once and stays up: 0 V -> 5 V from the first step,
+    // 19 ms high, so nothing falls inside the run.
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 2.5,
+                waveform: Some(Box::new(Waveform::Pulse {
+                    amplitude: 2.5,
+                    delay: 0.0,
+                    rise: 0.0,
+                    fall: 0.0,
+                    width: 19e-3,
+                    period: 20e-3,
+                })),
+            },
+            Element::Resistor { a: 1, b: 2, r: 1000.0 },
+            Element::Capacitor { a: 2, b: 0, c: 100e-9 },
+        ],
+    };
+
+    // dt = 1 us over a 100 us time constant: 100 steps is one tau.
+    let frames = solve_transient(&netlist, 1e-6, 100).unwrap();
+    let at_tau = frames[100].x[2];
+
+    // Backward Euler damps: (1 / (1 + dt/tau))^100 = 0.3697 against e^-1 = 0.3679,
+    // so 5 * (1 - 0.3697) = 3.1514 V.
+    assert!((at_tau - 3.1514).abs() < 1e-3, "{at_tau}");
+    assert!(
+        at_tau < 5.0 * (1.0 - (-1.0_f64).exp()),
+        "backward Euler overshot the exact curve: {at_tau}"
+    );
+
+    // KCL at the capacitor's net: what the resistor delivers is what the capacitor takes.
+    let resistor = frames[100].currents[1];
+    let capacitor = frames[100].currents[2];
+    assert!((resistor - capacitor).abs() < 1e-9, "{resistor} vs {capacitor}");
 }
