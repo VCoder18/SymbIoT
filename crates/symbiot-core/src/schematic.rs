@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::SolveError;
 use crate::netlist::{Element, Netlist};
+use crate::waveform::Waveform;
 
 /// A component's id, as the editor assigns it. Never a matrix index.
 pub type ComponentId = String;
@@ -47,6 +48,10 @@ pub struct Component {
     pub kind: Kind,
     /// Ohms, farads, henries, volts, or amps, depending on the kind.
     pub value: f64,
+    /// The shape a source follows in time. `value` is then the level it swings around,
+    // so `None` is a source that holds `value` forever.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<Waveform>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +81,9 @@ pub enum BuildError {
     PinOutOfRange(Pin),
     UnconnectedPin(Pin),
     NoGround,
+    /// A shape on a component that has no value to shape.
+    /// Dropping silently would make the drawing and the run disagree about the same part.
+    WaveformOnPassive(ComponentId),
     Solve(SolveError),
 }
 
@@ -87,6 +95,7 @@ impl std::fmt::Display for BuildError {
             BuildError::PinOutOfRange(pin) => write!(f, "component {} has no pin {}", pin.component, pin.index),
             BuildError::UnconnectedPin(pin) => write!(f, "pin {} of {} is not wired to anything", pin.index, pin.component),
             BuildError::NoGround => write!(f, "the schematic has no ground symbol"),
+            BuildError::WaveformOnPassive(id) => write!(f, "component {id} carries a waveform but is not a source"),
             BuildError::Solve(error) => error.fmt(f),
         }
     }
@@ -226,12 +235,19 @@ pub fn build(schematic: &Schematic) -> Result<Built, BuildError> {
         let a = net_of(&mut sets, offsets[at]);
         let b = net_of(&mut sets, offsets[at] + 1);
         let value = component.value;
+        // A shape with no source to shape is a drawing and a run disagreeing about the same part,
+        // so it is refused rather than dropped.
+        let source = matches!(component.kind, Kind::VoltageSource | Kind::CurrentSource);
+        if component.waveform.is_some() && !source {
+            return Err(BuildError::WaveformOnPassive(component.id.clone()));
+        }
+        let waveform = component.waveform.map(Box::new);
         elements.push(match component.kind {
             Kind::Resistor => Element::Resistor { a, b, r: value },
             Kind::Capacitor => Element::Capacitor { a, b, c: value },
             Kind::Inductor => Element::Inductor { a, b, l: value },
-            Kind::VoltageSource => Element::VoltageSource { a, b, v: value },
-            Kind::CurrentSource => Element::CurrentSource { a, b, i: value },
+            Kind::VoltageSource => Element::VoltageSource { a, b, v: value, waveform },
+            Kind::CurrentSource => Element::CurrentSource { a, b, i: value, waveform },
             Kind::Ground => continue,
         });
     }

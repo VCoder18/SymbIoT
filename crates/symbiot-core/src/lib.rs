@@ -9,6 +9,7 @@ mod linalg;
 mod mna;
 mod netlist;
 mod schematic;
+mod waveform;
 
 pub use diode::{
     diode_conductance, diode_current, diode_critical_voltage, diode_limit, THERMAL_VOLTAGE
@@ -18,3 +19,4 @@ pub use linalg::{DenseSolver, LinearSolver};
 pub use mna::{solve_dc, solve_dc_with};
 pub use netlist::{Element, Netlist};
 pub use schematic::{build, BuildError, Built, Component, ComponentId, Kind, Pin, Schematic, Wire};
+pub use waveform::Waveform;

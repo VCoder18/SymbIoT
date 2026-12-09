@@ -18,8 +18,26 @@ pub enum Element {
     ///
     /// It has no conductance of its own, so it is the one element a linear solve must refuse rather than silently drop.
     Diode { a: usize, b: usize, is: f64, n: f64 },
-    VoltageSource { a: usize, b: usize, v: f64 },
-    CurrentSource { a: usize, b: usize, i: f64 },
+    /// A source holding `v` volts. With a `waveform`, `v` is the level the shape swings around and the held value is `v + waveform.value(t)`.
+    ///
+    /// The shape is boxed because this enum is closed once per element on every Newton iteration of every step,
+    /// and a bare shape would more than double the size of every element in the vector that step rebuilds (40 bytes -> 88, measured). 
+    VoltageSource { 
+        a: usize,
+        b: usize,
+        v: f64,
+        /// Absent for a plain source: the shape is what makes this one change with time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waveform: Option<Box<Waveform>>,
+    },
+    /// A source pushing `i` amps from `a` to `b`, with the same waveform rule.
+    CurrentSource {
+        a: usize,
+        b: usize,
+        i: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waveform: Option<Box<Waveform>>,
+    },
 }
 
 impl Element {
@@ -35,6 +53,16 @@ impl Element {
         }
     }
 
+    /// The shape this element follows in time, if it follows one.
+    pub fn waveform(&self) -> Option<&Waveform> {
+        match self {
+            Element::VoltageSource { waveform, .. } | Element::CurrentSource { waveform, .. } => {
+                waveform.as_deref()
+            }
+            _ => None,
+        }
+    }
+
     /// The voltage this element pins across itself, if its current is a matrix
     /// unknown. A source pins its value; an inductor pins zero, because a short
     /// is a branch row and not a conductance.
@@ -43,6 +71,26 @@ impl Element {
             Element::VoltageSource { v, .. } => Some(*v),
             Element::Inductor { .. } => Some(0.0),
             _ => None,
+        }
+    }
+
+    /// This element at one instant: a waveform is folded into the source's value and then forgotten,
+    /// because a solved instant has no time left in it.
+    fn at(&self, t: f64) -> Element {
+        match self {
+            Element::VoltageSource { a, b, v, waveform } => Element::VoltageSource {
+                a: *a,
+                b: *b,
+                v: v + waveform.as_deref().map_or(0.0, |wave| wave.value(t)),
+                waveform: None,
+            },
+            Element::CurrentSource { a, b, i, waveform } => Element::CurrentSource {
+                a: *a,
+                b: *b,
+                i: i + waveform.as_deref().map_or(0.0, |wave| wave.value(t)),
+                waveform: None,
+            },
+            other => other.clone(),
         }
     }
 }
@@ -86,8 +134,41 @@ impl Netlist {
                     return Err(SolveError::InvalidModel { element: index });
                 }
             }
+
+            if let Some(waveform) = element.waveform() {
+                if !waveform.is_valid() {
+                    return Err(SolveError::InvalidModel { element: index });
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The same circuit at one instant.
+    ///
+    /// The result has the same nets, the same element count and the same slots in the same order,
+    /// and no waveform anywhere: every source is replaced by teh number it holds at `t`.
+    /// A caller who keeps the instant's indiced keeps every index it had,
+    /// which is what lets the history and the solution vectors survive a step.
+    pub fn at(&self, t: f64) -> Netlist {
+        let mut instant = Netlist {
+            num_nodes: self.num_nodes,
+            elements: Vec::with_capacity(self.elements.len()),
+        };
+        self.at_into(t, &mut instant.elements);
+        instant
+    }
+
+    /// [`Netlist::at`] into a netlist the caller already owns.
+    ///
+    /// Same guarantee, one allocation: the vector is cleared and refilled,
+    /// so its capacity survives the step.
+    /// A transient solves once per step, and a fresh netlist per step would be a fresh allocation per step for no answer.
+    pub fn at_into(&self, t: f64, out: &mut Netlist) {
+        out.num_nodes = self.num_nodes;
+        out.elements.clear();
+        out.elements
+            .extend(self.elements.iter().map(|element| element.at(t)));
     }
 
     /// How many current unknowns follow the node voltages in the solution.

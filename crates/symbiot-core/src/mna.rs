@@ -24,12 +24,17 @@ pub fn solve_dc_with(
 ) -> Result<Vec<f64>, SolveError> {
     netlist.validate()?;
 
-    // A diode has no conductance of its own.
-    // Stamping nothing would read as an open circuit and return a number that looks like an answer,
-    // so the linear path refuses it; callers linearise first and call back with a netlist whose diodes are already conductances.
+    // Neither a diode nor a waveform source has a value the matrix can hold at the point of stamping:
+    // a diode needs a tangent at a junction voltage, and a waveform needs a time.
+    // Stamping nothing would read as an open circuit or as the source's level and return a number that looks like an answer,
+    // so the linear path refuses both and the caller supplies the missing dimension
+    // a linearised diode, or an instant from `Netlist::at`
     for (index, element) in netlist.elements.iter().enumerate() {
         if matches!(element, Element::Diode { .. }) {
             return Err(SolveError::Nonlinear { element: index });
+        }
+        if element.waveform().is_some() {
+            return Err(SolveError::TimeVarying { element: index });
         }
     }
 
@@ -75,7 +80,7 @@ fn stamp_admittances(netlist: &Netlist, matrix: &mut [Vec<f64>]) {
 
 fn stamp_injections(netlist: &Netlist, rhs: &mut [f64]) {
     for element in &netlist.elements {
-        let Element::CurrentSource { a, b, i } = element else {
+        let Element::CurrentSource { a, b, i, .. } = element else {
             continue;
         };
         if let Some(row) = row_of(*a) {

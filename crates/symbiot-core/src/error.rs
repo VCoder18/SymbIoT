@@ -17,6 +17,10 @@ pub enum SolveError {
     Nonlinear { element: usize },
     /// A device parameter is not a positive finite number.
     InvalidModel { element: usize },
+    /// A source still carrying a waveform reached a solve that has no time.
+    /// Its value belongs to an isntant nobody chose,
+    /// so stamping it would answer for a time that was never named.
+    TimeVarying { element: usize },
     /// The iteration moved on every step it was given; the answer is not one.
     NoConvergence { iterations: usize },
 }
@@ -57,6 +61,10 @@ impl std::fmt::Display for SolveError {
             SolveError::InvalidModel { element } => write!(
                 f,
                 "element {element} has a model parameter that is not positive and finite"
+            ),
+            SolveError::TimeVarying { element } => write!(
+                f,
+                "element {element} has a waveform: evaluate the circuit at an instant with Netlist::at(t)` first"
             ),
             SolveError::NoConvergence { iterations } => write!(
                 f,
