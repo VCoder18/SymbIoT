@@ -24,8 +24,8 @@ pub struct Frame {
 /// A fixed number of steps of a fixed size.
 ///
 /// A count, not a deadline: there is no partial last step to define and so no
-/// rounding rule to get wrong. `until` arrives when something needs to stop
-/// mid-step, which is the MCU's problem, not this crate's.
+/// rounding rule to get wrong. This is the batch `simulate` is asked for;
+/// [`Simulation::advance`](crate::Simulation::advance) takes the count alone, because the step size is fixed when the run is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
     pub dt: Time,
