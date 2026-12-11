@@ -172,6 +172,20 @@ impl Netlist {
             .extend(self.elements.iter().map(|element| element.at(t)));
     }
 
+    /// The first instant after `t` at which any source's shape bends.
+    ///
+    /// The smallest corner over every element that carries a waveform,
+    /// so a caller that lands on each answer in turn never steps across a bend.
+    /// `None` when nothing here moves with time, or when the only shapes are smooth ones.
+    pub fn next_corner_after(&self, t: f64) -> Option<f64> {
+        self.elements
+            .iter()
+            .filter_map(|element| element.waveform())
+            .filter_map(|shape| shape.next_corner_after(t))
+            .min_by(f64::total_cmp)
+    }
+
+
     /// How many current unknowns follow the node voltages in the solution.
     pub fn num_branches(&self) -> usize {
         self.elements

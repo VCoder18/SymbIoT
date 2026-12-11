@@ -216,3 +216,47 @@ fn a_waveform_survives_the_wire_format() {
     let back: Netlist = serde_json::from_str(&json).unwrap();
     assert_eq!(back.elements[0].waveform(), netlist.elements[0].waveform());
 }
+
+#[test]
+fn the_circuit_bends_where_its_earliest_source_does() {
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 2.5,
+                waveform: Some(Box::new(Waveform::Square {
+                    amplitude: 2.5,
+                    frequency: 1e3,
+                    duty: 0.5,
+                })),
+            },
+            Element::VoltageSource {
+                a: 2,
+                b: 0,
+                v: 1.0,
+                waveform: Some(Box::new(Waveform::Triangle {
+                    amplitude: 1.0,
+                    frequency: 1e3,
+                })),
+            },
+            Element::Resistor { a: 1, b: 2, r: 1000.0 },
+        ],
+    };
+    // Both shapes bend at half a period, and the next bend after that is one
+    // whole period on: the answer is the earliest of them, not the first found.
+    assert_eq!(netlist.next_corner_after(0.0), Some(0.5e-3));
+    assert_eq!(netlist.next_corner_after(0.5e-3), Some(1.0e-3));
+
+    let still = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::VoltageSource {
+            a: 1,
+            b: 0,
+            v: 1.0,
+            waveform: None,
+        }],
+    };
+    assert_eq!(still.next_corner_after(0.0), None);
+}

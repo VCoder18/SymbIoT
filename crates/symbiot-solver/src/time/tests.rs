@@ -29,3 +29,13 @@ fn time_adds_and_orders() {
     assert_eq!(Time::ZERO.as_nanos(), 0);
     assert_eq!(Time::ZERO.as_seconds(), 0.0);
 }
+
+#[test]
+fn a_clock_subtracts_without_going_backwards() {
+    let one = Time::from_seconds(1e-3);
+    let two = Time::from_seconds(2e-3);
+    assert_eq!(two - one, Time::from_seconds(1e-3));
+    assert_eq!(one - two, Time::ZERO, "an instant behind the clock is no time away");
+    assert_eq!(Time::from_nanos(1_500).as_nanos(), 1_500);
+    assert_eq!(Time::from_nanos(1_500).as_seconds(), 1.5e-6);
+}

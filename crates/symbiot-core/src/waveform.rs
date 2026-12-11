@@ -91,6 +91,69 @@ impl Waveform {
         }
     }
 
+    /// The first instant strictly after `after` at which the shape bends.
+    ///
+    /// A bend is where the step on one side is not the same step as the one on the other:
+    /// a level change, a peak, the end of a ramp.
+    /// A sine has none - it is smooth everywhere, and its resolution is the step size not a corner.
+    ///
+    /// Strictly after, so a caller that lands on each answer in turn never lands on the same corner twice.
+    /// A corner it reached through this method is skipped exactly,
+    /// because the answer and the next question are built from the same expression;
+    /// an instant passed in from elsewhere taht falls within one float ulp of a corner may be treated as at it.
+    pub fn next_corner_after(&self, after: f64) -> Option<f64> {
+        if !self.is_valid() || !after.is_finite() {
+            return None;
+        }
+        match *self {
+            Waveform::Sine { .. } => None,
+            Waveform::Square {
+                frequency,
+                duty,
+                ..
+            } => {
+                let period = 1.0 / frequency;
+                let start = (after / period).floor() * period;
+                first_after(
+                    after,
+                    &[
+                        start + duty * period,
+                        start + period,
+                        start + period + duty * period,
+                    ]
+                )
+            }
+            Waveform::Triangle { frequency, .. } => {
+                let period = 1.0 / frequency;
+                let start = (after / period).floor() * period;
+                first_after(after, &[start + 0.5 * period, start + period])
+            }
+            Waveform::Pulse {
+                period,
+                delay,
+                rise,
+                width,
+                fall,
+                ..
+            } => {
+                if after < delay {
+                    return Some(delay);
+                }
+                let start = delay + ((after - delay) / period).floor() * period;
+                let hold = start + rise + width;
+                first_after(
+                    after,
+                    &[
+                        start + rise,
+                        hold,
+                        hold + fall,
+                        start + period,
+                    ]
+                )
+            }
+        }
+    }
+
     /// Whether every parameter can produce a finite valueat every instant.
     ///
     /// A zero frequency is rejected rather than read as "constant":
@@ -151,6 +214,18 @@ impl Waveform {
             }
         }
     }
+}
+
+/// The smallest candidate strictly after `after`, or `None` when every candidate has already been reached.
+///
+/// `total_cmp` rather than `<`: the candidates are floats the caller will land on,
+/// so the order has to be a total order even if one of them is a NaN.
+fn first_after(after: f64, candidates: &[f64]) -> Option<f64> {
+    candidates
+        .iter()
+        .copied()
+        .filter(|corner| *corner > after)
+        .min_by(f64::total_cmp)
 }
 
 /// One trace of the trapezoid, split out so the match arm above stays readable.

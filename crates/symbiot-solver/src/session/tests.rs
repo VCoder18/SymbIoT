@@ -98,7 +98,7 @@ fn the_first_advance_records_the_initial_condition_once() {
 
 #[test]
 fn two_runs_over_one_netlist_keep_their_own_state() {
-    let netlist = circuit();
+        let netlist = circuit();
     let mut first =
         Simulation::new(&netlist, step(), &BackwardEuler, NewtonOptions::default()).unwrap();
     let mut second =
@@ -106,15 +106,39 @@ fn two_runs_over_one_netlist_keep_their_own_state() {
     let mut a = VecRecorder::default();
     let mut b = VecRecorder::default();
 
-    // Interleaved and at different clocks: neither run may see the other's progress,
-    // and neither may reach back into the netlist they were both built on.
+    // Interleaved and at different clocks: neither run may see the other's
+    // progress, and each runs its own copy of the circuit, so an edit to one is
+    // not an edit to the other and not an edit to the netlist they came from.
     for _ in 0..5 {
         first.advance(2, &mut a).unwrap();
         second.advance(1, &mut b).unwrap();
     }
 
-    assert_eq!(bits(&a.frames), bits(&run_in_batches(&[10])));
+    first
+        .set_element(
+            0,
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 1.0,
+                waveform: None,
+            },
+        )
+        .unwrap();
+    first.advance(1, &mut a).unwrap();
+
     assert_eq!(bits(&b.frames), bits(&run_in_batches(&[5])));
+    assert_ne!(
+        bits(&a.frames),
+        bits(&run_in_batches(&[11])),
+        "the edit changed the first run"
+    );
+    assert_eq!(
+        second.netlist().elements[0].branch_voltage(),
+        Some(2.5),
+        "the second run still holds the circuit it was built on"
+    );
+    assert!(netlist.elements[0].waveform().is_some());
 }
 
 #[test]
@@ -176,6 +200,230 @@ fn a_run_refuses_what_a_single_call_refuses() {
         Simulation::new(&empty, step(), &BackwardEuler, NewtonOptions::default()).err(),
         Some(SolveError::NoGround)
     );
+}
+
+/// A source driving a resistor and a capacitor: one stored state and one level,
+/// with no waveform, so every run of it is on the `dt` grid.
+fn rc() -> Netlist {
+    Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 5.0,
+                waveform: None,
+            },
+            Element::Resistor { a: 1, b: 2, r: 1e3 },
+            Element::Capacitor { a: 2, b: 0, c: 1e-6 },
+        ],
+    }
+}
+
+/// One source with an edge at 3.65 us, between two steps of a microsecond, and
+/// the resistor that gives it something to drive.
+fn edging_source() -> Netlist {
+    Netlist {
+        num_nodes: 2,
+        elements: vec![
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 2.5,
+                waveform: Some(Box::new(Waveform::Pulse {
+                    amplitude: 2.5,
+                    period: 20e-6,
+                    delay: 3.65e-6,
+                    rise: 0.0,
+                    width: 5e-6,
+                    fall: 0.0,
+                })),
+            },
+            Element::Resistor { a: 1, b: 0, r: 1e3 },
+        ],
+    }
+}
+
+#[test]
+fn reaching_a_grid_point_is_the_same_as_stepping_to_it() {
+    let dt = Time::from_seconds(1e-6);
+
+    let mut stepped = VecRecorder::default();
+    let mut sim = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    sim.advance(12, &mut stepped).unwrap();
+
+    let mut reached = VecRecorder::default();
+    let mut other = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    other
+        .advance_to(Time::from_seconds(12e-6), &mut reached)
+        .unwrap();
+
+    let mut chunked = VecRecorder::default();
+    let mut third = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    for deadline in [4e-6, 9e-6, 12e-6] {
+        third
+            .advance_to(Time::from_seconds(deadline), &mut chunked)
+            .unwrap();
+    }
+
+    assert_eq!(reached.frames.len(), 13, "the initial condition plus twelve steps");
+    assert_eq!(bits(&stepped.frames), bits(&reached.frames));
+    assert_eq!(bits(&stepped.frames), bits(&chunked.frames));
+    assert_eq!(third.time(), Time::from_seconds(12e-6));
+}
+
+#[test]
+fn a_partial_step_lands_on_the_deadline() {
+    let dt = Time::from_seconds(1e-6);
+    let deadline = Time::from_seconds(2.5e-6);
+
+    let mut sink = VecRecorder::default();
+    let mut sim = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    sim.advance_to(deadline, &mut sink).unwrap();
+
+    let stamps: Vec<u64> = sink.frames.iter().map(|frame| frame.t.as_nanos()).collect();
+    assert_eq!(stamps, vec![0, 1_000, 2_000, 2_500]);
+    assert_eq!(sim.time(), deadline);
+
+    // Splitting the same deadline changes nothing, down to the bits.
+    let mut split = VecRecorder::default();
+    let mut other = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    other.advance_to(Time::from_seconds(1e-6), &mut split).unwrap();
+    other.advance_to(deadline, &mut split).unwrap();
+    assert_eq!(bits(&sink.frames), bits(&split.frames));
+
+    // A deadline already behind the clock is not a step backwards and not a frame.
+    sim.advance_to(Time::from_seconds(1e-6), &mut sink).unwrap();
+    assert_eq!(sink.frames.len(), 4);
+    assert_eq!(sim.time(), deadline);
+}
+
+#[test]
+fn a_corner_lands_exactly_and_the_level_changes_there() {
+    let dt = Time::from_seconds(1e-6);
+    let mut sim =
+        Simulation::new(&edging_source(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    let mut sink = VecRecorder::default();
+
+    let edge = sim.next_corner_after().expect("the pulse has an edge");
+    assert_eq!(edge, Time::from_seconds(3.65e-6));
+    sim.advance_to(edge, &mut sink).unwrap();
+
+    let stamps: Vec<u64> = sink.frames.iter().map(|frame| frame.t.as_nanos()).collect();
+    assert_eq!(stamps, vec![0, 1_000, 2_000, 3_000, 3_650]);
+    assert_eq!(sink.frames[3].x[1], 0.0, "low before the edge");
+    assert_eq!(sink.frames[4].x[1], 5.0, "high at the edge, not one step late");
+
+    // The falling edge is a corner too, and the run lands on it. Which level the
+    // instant of the fall carries is decided by the last bit of the subtraction
+    // (guide 12's note), so the claim is the one that matters: the step before it
+    // is high and the step after it is low, because nothing straddles the edge.
+    let fall = sim.next_corner_after().expect("the fall is a corner too");
+    assert_eq!(fall, Time::from_seconds(8.65e-6));
+    sim.advance_to(fall, &mut sink).unwrap();
+    let before_fall = &sink.frames[sink.frames.len() - 2];
+    assert_eq!(before_fall.t, Time::from_seconds(7.65e-6));
+    assert_eq!(before_fall.x[1], 5.0, "high right up to the fall");
+
+    sim.advance_to(Time::from_seconds(9.65e-6), &mut sink).unwrap();
+    let after_fall = sink.frames.last().unwrap();
+    assert_eq!(after_fall.t, Time::from_seconds(9.65e-6));
+    assert_eq!(after_fall.x[1], 0.0, "low on the first step past the fall");
+
+    // Nothing bends again until the next cycle, and a circuit with no waveform
+    // has no corner at all.
+    assert_eq!(sim.next_corner_after(), Some(Time::from_seconds(23.65e-6)));
+    let still = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    assert_eq!(still.next_corner_after(), None);
+}
+
+#[test]
+fn editing_a_value_at_the_clock_is_the_same_as_starting_with_it() {
+    let dt = Time::from_seconds(1e-6);
+    let doubled = Element::Resistor { a: 1, b: 2, r: 2e3 };
+
+    let mut edited = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    let mut a = VecRecorder::default();
+    // At the clock, before any step: frame 0 only.
+    edited.advance_to(Time::ZERO, &mut a).unwrap();
+    edited.set_element(1, doubled.clone()).unwrap();
+    edited.advance(5, &mut a).unwrap();
+
+    let mut drawn = rc();
+    drawn.elements[1] = doubled;
+    let mut fresh = Simulation::new(&drawn, dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    let mut b = VecRecorder::default();
+    fresh.advance(5, &mut b).unwrap();
+
+    // Not "close": an edit one step early or one step late would part company
+    // with the circuit drawn that way in the first step.
+    assert_eq!(bits(&a.frames), bits(&b.frames));
+
+    // And the edit is not a no-op: the run that was never edited charges through
+    // the other resistance, and the frames say so.
+    let mut untouched = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    let mut c = VecRecorder::default();
+    untouched.advance(5, &mut c).unwrap();
+    assert_ne!(bits(&a.frames), bits(&c.frames));
+}
+
+#[test]
+fn an_edit_cannot_reshape_the_run() {
+    let dt = Time::from_seconds(1e-6);
+    let mut sim = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    let mut sink = VecRecorder::default();
+
+    assert_eq!(
+        sim.set_element(9, Element::Resistor { a: 1, b: 2, r: 1e3 }),
+        Err(EditError::NoSuchElement { slot: 9, count: 3 })
+    );
+    assert_eq!(
+        sim.set_element(1, Element::Capacitor { a: 1, b: 2, c: 1e-9 }),
+        Err(EditError::Reshapes { slot: 1 }),
+        "a resistor cannot become a capacitor under a run"
+    );
+    assert_eq!(
+        sim.set_element(1, Element::Resistor { a: 1, b: 0, r: 1e3 }),
+        Err(EditError::Reshapes { slot: 1 }),
+        "another pair of nets is another circuit"
+    );
+    assert_eq!(
+        sim.set_element(1, Element::Resistor { a: 1, b: 2, r: 0.0 }),
+        Err(EditError::Invalid(SolveError::ShortCircuit { element: 1 }))
+    );
+
+    // An inductor's value decides whether it has a branch row, so the same slot
+    // and the same nets can still change the width of a frame.
+    let coil = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 1.0,
+                waveform: None,
+            },
+            Element::Resistor { a: 1, b: 2, r: 100.0 },
+            Element::Inductor { a: 2, b: 0, l: 3e-3 },
+        ],
+    };
+    let mut coil_run = Simulation::new(&coil, dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    assert_eq!(
+        coil_run.set_element(2, Element::Inductor { a: 2, b: 0, l: 0.0 }),
+        Err(EditError::Reshapes { slot: 2 })
+    );
+
+    // A refused edit leaves the run exactly where it was: the frames after the
+    // refusals are the frames of a run that never saw them.
+    sim.advance(5, &mut sink).unwrap();
+    let mut fresh = Simulation::new(&rc(), dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    let mut other = VecRecorder::default();
+    fresh.advance(5, &mut other).unwrap();
+    assert_eq!(bits(&sink.frames), bits(&other.frames));
+
+    // The edit a run can take is the one that moves a number.
+    sim.set_element(1, Element::Resistor { a: 1, b: 2, r: 2e3 }).unwrap();
+    assert_eq!(sim.netlist().elements.len(), 3);
 }
 
 /// A resistor in series with each stage and a capacitor from each net down: a

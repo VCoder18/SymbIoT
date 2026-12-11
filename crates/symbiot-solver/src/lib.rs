@@ -19,7 +19,7 @@ pub use integrator::{BackwardEuler, Coefficients, Integrator, Trapezoidal};
 pub use newton::{solve_nonlinear, NewtonOptions};
 pub use probe::{capture, Probe, Trace};
 pub use run::{Frame, Plan, Recorder, VecRecorder};
-pub use session::Simulation;
+pub use session::{EditError, Simulation};
 pub use time::Time;
 
 /// Integrates `netlist` for `plan.steps` steps, handing each solved instant to

@@ -145,3 +145,70 @@ fn a_waveform_survives_a_round_trip() {
     );
     assert_eq!(serde_json::from_str::<Waveform>(&json).unwrap(), wave);
 }
+
+#[test]
+fn a_shape_bends_where_its_step_bends() {
+    // A 1 kHz square at quarter duty: edges at 0 and 0.25 ms, one period apart.
+    let square = Waveform::Square {
+        amplitude: 1.0,
+        frequency: 1e3,
+        duty: 0.25,
+    };
+    assert_eq!(square.next_corner_after(0.0), Some(0.25e-3));
+    assert_eq!(square.next_corner_after(0.25e-3), Some(1.0e-3));
+    assert_eq!(square.next_corner_after(0.4e-3), Some(1.0e-3));
+    assert_eq!(square.next_corner_after(1.025e-3), Some(1.25e-3));
+
+    // A triangle turns at its peak, half a period in, and again at the reset.
+    let triangle = Waveform::Triangle {
+        amplitude: 1.0,
+        frequency: 1e3,
+    };
+    assert_eq!(triangle.next_corner_after(0.0), Some(0.5e-3));
+    assert_eq!(triangle.next_corner_after(0.5e-3), Some(1.0e-3));
+
+    // A sine is smooth: there is no instant where one step is unlike the other.
+    let sine = Waveform::Sine {
+        amplitude: 1.0,
+        frequency: 1e3,
+        phase: 0.0,
+    };
+    assert_eq!(sine.next_corner_after(0.0), None);
+}
+
+#[test]
+fn a_pulse_bends_at_every_end_of_its_trapezoid() {
+    let (delay, rise, width, fall, period) = (0.2e-3, 100e-6, 300e-6, 100e-6, 1e-3);
+    let wave = Waveform::Pulse {
+        amplitude: 1.0,
+        period,
+        delay,
+        rise,
+        width,
+        fall,
+    };
+
+    // Before the delay there is nothing to bend: the pulse has not started.
+    assert_eq!(wave.next_corner_after(0.0), Some(delay));
+
+    // Then the end of the rise, the end of the hold, the end of the fall, and the
+    // flat rest ends where the next period begins.
+    let expected = [delay + rise, delay + rise + width, delay + rise + width + fall];
+    let mut at = delay;
+    for want in expected {
+        let corner = wave.next_corner_after(at).expect("a trapezoid bends four times a cycle");
+        assert!((corner - want).abs() < 1e-12, "{corner} is not {want}");
+        assert!(corner > at, "a corner is strictly after the one already reached");
+        at = corner;
+    }
+    let next = wave.next_corner_after(at).expect("the rest ends somewhere");
+    assert!((next - (delay + period)).abs() < 1e-12, "{next}");
+
+    // A shape that cannot be evaluated has no corners to offer.
+    let broken = Waveform::Square {
+        amplitude: 1.0,
+        frequency: 0.0,
+        duty: 0.5,
+    };
+    assert_eq!(broken.next_corner_after(0.0), None);
+}
