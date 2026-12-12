@@ -129,6 +129,10 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
     useEffect(() => {
         let alive = true;
         let opened: number | null = null;
+        // A run that is being replaced must stop being asked for before its close lands:
+        // the old advance loop would otherwise report "not open" against the new run's screen.
+        current.current = null;
+        setHeld(null);
         setStatus("opening");
 
         void (async () => {
@@ -185,6 +189,7 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
     useEffect(() => {
         if (!held) return;
         let alive = true;
+        const runId = held.id;
 
         const loop = async () => {
             while (alive) {
@@ -193,18 +198,18 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
                 if (holding) continue;
                 try {
                     const batch = await advanceRun(
-                        held.id,
+                        runId,
                         stepsPerPaint(DT, SWEEP, PAINTS, MAX_BATCH),
                         held.channels
                     );
-                    if (!alive) return;
+                    if (!alive || current.current?.id !== runId) return;
                     if (batch.width !== held.width) {
                         throw new Error(`the run is ${held.width} wide and answered ${batch.width}`);
                     }
                     ring.current.push(batch.samples);
                     draw();
                 } catch (error) {
-                    if (!alive) return;
+                    if (!alive || current.current?.id !== runId) return;
                     setStatus(String(error));
                     return;
                 }
@@ -218,7 +223,7 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
     }, [held, holding, draw]);
 
     return (
-        <section className="flex min-h-0 shrink-0 flex-col border-t bg-background">
+        <section className="flex flex-col border-t bg-background" style={{ flex: "0 0 200px" }}>
             <header className="flex items-center gap-2 px-3 py-1 text-xs">
                 <span className="font-medium">Scope</span>
                 <span className="text-muted-foreground">
@@ -255,7 +260,8 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
                 ref={canvas}
                 width={COLUMNS}
                 height={HEIGHT}
-                className="min-h-0 w-full flex-1"
+                style={{ width: "100%", height: HEIGHT }}
+                className="block"
             />
         </section>
     );

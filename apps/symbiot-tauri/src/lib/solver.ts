@@ -52,6 +52,12 @@ export interface Batch {
   samples: Sample[];
 }
 
+/** The wire's frame: nanoseconds, as `runs.rs` serialises it. */
+interface WireSample {
+  t_nanos: number;
+  v: number[];
+}
+
 /** Opens a run over the drawing and hands back its first frame. */
 export async function openRun(
   schematic: Schematic,
@@ -66,7 +72,14 @@ export async function advanceRun(
   steps: number,
   channels: number[],
 ): Promise<Batch> {
-  return invoke<Batch>("run_advance", { id, steps, channels });
+  const batch = await invoke<{ width: number; samples: WireSample[] }>(
+    "run_advance",
+    { id, steps, channels },
+  );
+  return {
+    width: batch.width,
+    samples: batch.samples.map((sample) => ({ t: sample.t_nanos, v: sample.v })),
+  };
 }
 
 /** Forgets an open run. The engine drops its state; a later id starts cold. */

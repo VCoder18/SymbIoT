@@ -171,7 +171,7 @@ export default function App() {
   : [];
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-background text-foreground">
+    <div className="flex flex-col h-full w-full bg-background text-foreground">
       <header className="flex items-center gap-2 border-b px-4 py-2">
         <h1 className="mr-2 text-lg font-semibold">SymbIoT</h1>
 
