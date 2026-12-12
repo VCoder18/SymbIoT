@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { envelope, extent, Ring, stepsPerPaint, type Sample } from "./scope";
+import { envelope, extent, fitScale, formatVoltsPerDiv, Ring, stepsPerPaint, type Sample } from "./scope";
 
 /** `count` samples one microsecond apart, each holding `values`. */
 function samples(count: number, values: number[], step = 1_000): Sample[] {
@@ -155,11 +155,59 @@ describe("extent", () => {
     });
   });
 
-  it("gives a flat trace a height to be drawn in", () => {
-    expect(extent([{ min: 2, max: 2 }], 0.5)).toEqual({ min: 1.75, max: 2.25 });
+  it("reports a flat trace as one value, not a window", () => {
+    expect(extent([{ min: 2, max: 2 }])).toEqual({ min: 2, max: 2 });
   });
 
-  it("centres a trace that has no value yet", () => {
-    expect(extent([], 2)).toEqual({ min: -1, max: 1 });
+  it("answers no samples with null", () => {
+    expect(extent([])).toBeNull();
+    expect(extent([{ min: Number.NaN, max: Number.NaN }])).toBeNull();
+  });
+});
+
+describe("fitScale", () => {
+  it("fits 0..5 V to whole volts per division, with 0 V inside", () => {
+    expect(fitScale(0, 5, 4)).toEqual({ voltsPerDiv: 2, offset: 2 });
+  });
+
+  it("gives a dead 0 V trace a scale instead of a claimed window", () => {
+    expect(fitScale(0, 0, 4)).toEqual({ voltsPerDiv: 5e-4, offset: 0 });
+  });
+
+  it("puts the offset on a whole division, so every gridline is a multiple of the scale", () => {
+    for (const [lo, hi] of [
+      [0, 5],
+      [-12, 3],
+      [10.4, 11.6],
+      [0, 0.003],
+    ]) {
+      const { voltsPerDiv, offset } = fitScale(lo, hi, 4);
+      expect(Math.abs(offset / voltsPerDiv - Math.round(offset / voltsPerDiv))).toBeLessThan(1e-9);
+    }
+  });
+
+  it("holds the range with the margin, 0 V included", () => {
+    for (const [lo, hi] of [
+      [0, 5],
+      [-12, 3],
+      [10.4, 11.6],
+      [0, 0.003],
+      [0, 0],
+    ]) {
+      const { voltsPerDiv, offset } = fitScale(lo, hi, 4);
+      const half = (voltsPerDiv * 4) / 2;
+      expect(offset - half).toBeLessThanOrEqual(Math.min(lo, 0));
+      expect(offset + half).toBeGreaterThanOrEqual(Math.max(hi, 0));
+    }
+  });
+});
+
+describe("formatVoltsPerDiv", () => {
+  it("writes the unit the scale is in, without padding a small scale with zeros", () => {
+    expect(formatVoltsPerDiv(2)).toBe("2 V");
+    expect(formatVoltsPerDiv(0.5)).toBe("500 mV");
+    expect(formatVoltsPerDiv(2e-5)).toBe("20 µV");
+    expect(formatVoltsPerDiv(5e-4)).toBe("500 µV");
+    expect(formatVoltsPerDiv(1e-6)).toBe("1 µV");
   });
 });

@@ -131,16 +131,12 @@ export function envelope(
 }
 
 /**
- * The vertical range a set of columns needs to be drawn.
+ * The lowest and highest sample in a set of columns, or `null` when none of them holds a value.
  * 
- * `minimum` is a floor on the height, not decoration:
- * a trace that has not moved yet would otherwise be a range of zero, and every point would divide by it.
- * A flat trace is drawn as a flat line in the middle, which is what it is.
+ * Raw bounds, not a window to draw in: a flat trace reports `min == max`, and turning
+ * a pair of bounds into a scale is `fitScale`'s job.
  */
-export function extent(
-    columns: Column[],
-    minimum = 1e-3,
-): { min: number; max: number } {
+export function extent(columns: Column[]): { min: number; max: number } | null {
     let min = Number.POSITIVE_INFINITY;
     let max = Number.NEGATIVE_INFINITY;
     for (const column of columns) {
@@ -148,12 +144,53 @@ export function extent(
         min = Math.min(min, column.min);
         max = Math.max(max, column.max);
     }
-    if (!Number.isFinite(min) || !Number.isFinite(max)) {
-        return { min: -minimum / 2, max: minimum / 2 };
-    }
-    if (max - min < minimum) {
-        const mid = (min + max) / 2;
-        return { min: mid - minimum / 2, max: mid + minimum / 2 };
-    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
     return { min, max };
+}
+
+/**
+ * The vertical scale the samples are drawn at, as a scope's Auto button sets it.
+ * 
+ * Volts per division on a 1-2-5 ladder, not the min/max of the window.
+ * A readout that prints the window has to invent a width for a flat trace, and the
+ * invented width then reads like a measurement: half a millivolt of padding becomes "0.001 V".
+ * A scale cannot make that mistake - it says what one division is worth and lets the grid say the rest.
+ * 
+ * The range always includes 0 V, as a DC-coupled scope does, so a supply reads as a
+ * flat line at its voltage instead of its ripple filling the screen. 20% of margin keeps
+ * the trace off the edges, and the offset sits on a whole division so every gridline is
+ * a multiple of `voltsPerDiv`.
+ */
+export function fitScale(
+    lo: number,
+    hi: number,
+    divisions: number,
+): { voltsPerDiv: number; offset: number } {
+    const a = Math.min(Number.isFinite(lo) ? lo : 0, 0);
+    const b = Math.max(Number.isFinite(hi) ? hi : 0, 0);
+    const span = Math.max(b - a, 1e-3) * 1.2;
+    const raw = span / Math.max(1, divisions);
+    const decade = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 5, 10].find((multiple) => multiple * decade >= raw - 1e-12)! * decade;
+    // `|| 0`: a centre that rounds to -0 is 0.
+    const offset = Math.round((a + b) / 2 / step) * step || 0;
+    return { voltsPerDiv: step, offset };
+}
+
+/**
+ * Volts per division as a scope writes it: `2 V`, `500 mV`, `20 µV`.
+ * 
+ * The unit follows the scale instead of a fixed number of decimals: 0.0005 V printed
+ * at three decimals says `0.001`, which is exactly how an axis floor used to leak into
+ * the readout as if it were a measurement.
+ */
+export function formatVoltsPerDiv(volts: number): string {
+    const magnitude = Math.abs(volts);
+    if (magnitude >= 1) return `${trim(String(volts))} V`;
+    if (magnitude >= 1e-3) return `${trim((volts * 1e3).toPrecision(6))} mV`;
+    return `${trim((volts * 1e6).toPrecision(6))} µV`;
+}
+
+function trim(digits: string): string {
+    return digits.includes(".") ? digits.replace(/\.?0+$/, "") : digits;
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { envelope, extent, Ring, stepsPerPaint, type Sample } from "@/lib/scope";
+import { envelope, extent, fitScale, formatVoltsPerDiv, Ring, stepsPerPaint, type Sample } from "@/lib/scope";
 import type { Schematic } from "@/lib/schematic";
 import { advanceRun, closeRun, openRun } from "@/lib/solver";
 
@@ -30,6 +30,9 @@ const CAPACITY = 4096;
 const COLUMNS = 640;
 
 const HEIGHT = 168;
+
+/** Grid intervals from the top padding line to the bottom one. */
+const DIVISIONS = 4;
 
 const COLORS = ["#2563eb", "#16a34a", "#d97706", "#dc2626"];
 
@@ -84,13 +87,17 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
         // One scale for every trace: two voltages on one screen share an axis,
         // the way a hardware scope's channels do unless they are scaled by hand.
         const columns = run.channels.map((_, channel) => envelope(samples, channel, span, width));
-        const range = extent(columns.flat());
-        const toY = (value: number) => height - pad - ((value - range.min) / (range.max - range.min)) * (height - 2 * pad);
+        const bounds = extent(columns.flat());
+        const scale = fitScale(bounds?.min ?? 0, bounds?.max ?? 0, DIVISIONS);
+        const half = (scale.voltsPerDiv * DIVISIONS) / 2;
+        const bottom = scale.offset - half;
+        const toY = (value: number) =>
+            height - pad - ((value - bottom) / (scale.voltsPerDiv * DIVISIONS)) * (height - 2 * pad);
 
         context.strokeStyle = "#e2e8f0";
         context.lineWidth = 1;
-        for (let rule = 0; rule <= 4; rule += 1) {
-            const y = pad + ((height - 2 * pad) * rule) / 4;
+        for (let rule = 0; rule <= DIVISIONS; rule += 1) {
+            const y = pad + ((height - 2 * pad) * rule) / DIVISIONS;
             context.beginPath();
             context.moveTo(0, Math.round(y) + 0.5);
             context.lineTo(width, Math.round(y) + 0.5);
@@ -117,11 +124,12 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
 
         context.fillStyle = "#64748b";
         context.font = "11px ui-sans-serif, system-ui, sans-serif";
-        context.fillText(
-            `${range.min.toFixed(3)} V .. ${range.max.toFixed(3)} V`,
-            8,
-            height - 4
-        );
+        context.fillText(`${formatVoltsPerDiv(scale.voltsPerDiv)}/div`, 8, height - 4);
+
+        // Where zero sits, since the scale alone cannot say which gridline it is.
+        context.textAlign = "right";
+        context.fillText("0 V", width - 4, toY(0) - 3);
+        context.textAlign = "left";
     }, []);
 
     // One run per circuit. Opening it also measures a frame's width and hands over frame 0,
