@@ -1,6 +1,7 @@
 import { useRef, useState, type PointerEvent } from "react";
 
 import { ComponentBox } from "@/components/ComponentBox";
+import { Scope } from "@/components/Scope";
 import { Button } from "@/components/ui/button";
 import { defaultPosition, pinPosition, type Placed } from "@/lib/geometry";
 import {
@@ -17,6 +18,7 @@ import {
   type Wire,
 } from "@/lib/schematic";
 
+import { SHAPES, stimulusFor, type Shape } from "@/lib/stimulus";
 import { solveSchematic } from "@/lib/solver";
 
 const DEFAULTS: Record<Kind, number> = {
@@ -29,6 +31,9 @@ const DEFAULTS: Record<Kind, number> = {
 };
 
 const KINDS = Object.keys(DEFAULTS) as Kind[];
+
+/** The two kinds that carry a shape; the rest are two numbers and nothing else. */
+const isSource = (kind: Kind) => kind === "voltage_source" || kind === "current_source";
 
 const NET_COLORS = [
   "#94a3b8",
@@ -48,6 +53,15 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [solved, setSolved] = useState<Solved | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [scopeOpen, setScopeOpen] = useState(false);
+
+  /** The drawing as the engine sees it: ids, kinds, values and wires. */
+  const schematic: Schematic = {
+    components: placed.map(({ id, kind, value, shape }): Component =>
+      isSource(kind) ? { id, kind, ...stimulusFor(value, shape ?? "flat") } : { id, kind, value }
+    ),
+    wires,
+  };
 
   /** Client pixels → canvas pixels. Boxes, dots and wires all share this space. */
   const toCanvas = (event: { clientX: number; clientY: number }) => {
@@ -62,8 +76,20 @@ export default function App() {
     const id = nextId(kind, placed);
     setPlaced((items) => [
       ...items,
-      { id, kind, value: DEFAULTS[kind], ...defaultPosition(items.length) },
+      {
+        id,
+        kind,
+        value: DEFAULTS[kind],
+        ...(isSource(kind) ? { shape: "flat" as Shape } : {}),
+        ...defaultPosition(items.length)
+      },
     ]);
+  };
+
+  const setShape = (id: string, shape: Shape) => {
+    setPlaced((items) =>
+      items.map((item) => (item.id === id ? { ...item, shape } : item))
+    );
   };
 
   const setValue = (id: string, value: number) => {
@@ -116,10 +142,6 @@ export default function App() {
   };
 
   const run = async () => {
-    const schematic: Schematic = {
-      components: placed.map(({ id, kind, value }): Component => ({ id, kind, value })),
-      wires,
-    };
     try {
       setSolved(await solveSchematic(schematic));
       setError(null);
@@ -130,6 +152,23 @@ export default function App() {
   };
 
   const selectedItem = placed.find((item) => item.id === selected);
+
+  /** 
+   * The circuit, and not the layout: moving a part or selecting must not restart a run, while a value or a wire must.
+   * The scope opens a run when this changes, and a drag leaves it alone.
+  */
+  const signature = [
+    ...placed.map((item) => `${item.id}:${item.kind}:${item.value}:${item.shape ?? "flat"}`),
+    ...wires.map((wire) => `${pinKey(wire.a)}-${pinKey(wire.b)}`),
+  ].join("|");
+
+  /** The selected part's pins, or the first source's when nothing is selected. */
+  const traced = selectedItem
+    ?? placed.find((item) => item.kind === "voltage_source")
+    ?? placed.find((item) => item.kind === "current_source");
+  const scopePins = traced
+    ? Array.from({ length: PINS[traced.kind] }, (_, index) => pinKey({ component: traced.id, index }))
+  : [];
 
   return (
     <div className="flex flex-col h-screen w-screen bg-background text-foreground">
@@ -148,6 +187,13 @@ export default function App() {
         ))}
 
         <Button size="sm" onClick={run}>Run</Button>
+        <Button
+          size="sm"
+          variant={scopeOpen ? "default" : "outline"}
+          onClick={() => setScopeOpen((open) => !open)}
+        >
+          Scope
+        </Button>
         
         {selectedItem && (
           <label className="ml-2 flex items-center gap-2 text-sm">
@@ -162,6 +208,25 @@ export default function App() {
                 setValue(selectedItem.id, Number(event.target.value))
               }
             />
+          </label>
+        )}
+
+        {selectedItem && isSource(selectedItem.kind) && (
+          <label className="flex items-center gap-2 text-sm">
+            <span className="text-muted-foreground">Shape</span>
+            <select
+              className="rounded border bg-background px-2 py-1"
+              value={selectedItem.shape ?? "flat"}
+              onChange={(event) =>
+                setShape(selectedItem.id, event.target.value as Shape)
+              }
+            >
+              {SHAPES.map((shape) => (
+                <option key={shape} value={shape}>
+                  {shape}
+                </option>
+              ))}
+            </select>
           </label>
         )}
 
@@ -239,6 +304,13 @@ export default function App() {
           </aside>
         )}
       </div>
+      {scopeOpen && (
+        <Scope
+          schematic={schematic}
+          signature={signature}
+          pins={scopePins}
+        />
+      )}
     </div>
   );
 }

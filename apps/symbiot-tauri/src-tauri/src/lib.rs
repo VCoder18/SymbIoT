@@ -3,6 +3,9 @@ use std::collections::HashMap;
 use serde::Serialize;
 use symbiot_core::{build, solve_dc, Netlist, Schematic};
 use symbiot_solver::{solve_transient, Frame};
+mod runs;
+
+use runs::{run_advance, run_close, run_open, RunState};
 
 /// What the canvas needs to colour nets and to read a voltage at a pin.
 #[derive(Serialize)]
@@ -52,7 +55,14 @@ fn run_transient(netlist: Netlist, dt: f64, steps: usize) -> Result<Vec<WireFram
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![solve_schematic, run_transient])
+        .manage(RunState::default())
+        .invoke_handler(tauri::generate_handler![
+            solve_schematic,
+            run_transient,
+            run_open,
+            run_advance,
+            run_close
+        ])
         .run(tauri::generate_context!())
         .expect("error running Tauri application");
 }

@@ -524,3 +524,40 @@ fn one_pass(netlist: &Netlist, steps: usize, one_at_a_time: bool) -> f64 {
     }
     started.elapsed().as_secs_f64() / steps as f64
 }
+
+/// Opening a held run asks for no steps: that has to hand the initial condition
+/// and move nothing, because it is how the run learns its frame's width and where
+/// its trace starts. A zero-step ask is not a step that happened, so the frames
+/// after it are the frames of a run that never asked.
+#[test]
+fn asking_for_no_steps_hands_the_initial_condition_and_moves_nothing() {
+    let netlist = circuit();
+
+    let mut straight = VecRecorder::default();
+    Simulation::new(&netlist, step(), &BackwardEuler, NewtonOptions::default())
+        .unwrap()
+        .advance(5, &mut straight)
+        .unwrap();
+
+    let mut sim = Simulation::new(&netlist, step(), &BackwardEuler, NewtonOptions::default()).unwrap();
+    let mut paused = VecRecorder::default();
+    sim.advance(0, &mut paused).unwrap();
+
+    assert_eq!(sim.time(), Time::ZERO);
+    assert_eq!(paused.frames.len(), 1);
+
+    sim.advance(5, &mut paused).unwrap();
+
+    assert_eq!(bits(&paused.frames), bits(&straight.frames));
+}
+
+/// A host that holds a run between calls answers them on whichever thread takes
+/// the next one, so the handle has to be movable across threads. That is a
+/// property of the type and not of a call, so it is asserted where it is decided:
+/// this fails to compile, not at run time, if the handle stops being `Send`.
+#[test]
+fn a_run_can_move_between_threads() {
+    fn movable<T: Send>() {}
+
+    movable::<Simulation<'static>>();
+}

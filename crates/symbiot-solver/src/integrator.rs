@@ -19,7 +19,12 @@ pub struct Coefficients {
 }
 
 /// A one-step rule for turning `dq/dt` into an algebraic relation.
-pub trait Integrator {
+///
+/// `Send + Sync` because a run outlives the call that started it and host may move it between threads:
+/// the host holds the method by reference for the whole run,
+/// so the method has to be shareable without being copied.
+/// A row is a pure function of the width, so there is nothing here to guard.
+pub trait Integrator: Send + Sync {
     /// The row for a step of `h` seconds.
     fn coefficients(&self, h: f64) -> Coefficients;
 }

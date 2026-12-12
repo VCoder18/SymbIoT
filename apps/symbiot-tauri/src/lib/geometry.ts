@@ -1,10 +1,12 @@
 import type { Kind } from "./schematic";
+import type { Shape } from "./stimulus";
 
 /** A component on the canvas: what it is, what it is worth, and where it sits. */
 export interface Placed {
     id: string;
     kind: Kind;
     value: number;
+    shape?: Shape;
     x: number;
     y: number;
 }
