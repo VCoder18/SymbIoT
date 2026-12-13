@@ -3,6 +3,7 @@
 //! The modules are private: callers see only the re-exports below, so the
 //! internal split stays free to change.
 
+mod device;
 mod diode;
 mod error;
 mod linalg;
@@ -11,6 +12,7 @@ mod netlist;
 mod schematic;
 mod waveform;
 
+pub use device::{currents, history, Coefficients, Companion, History, GMIN};
 pub use diode::{
     diode_conductance, diode_current, diode_critical_voltage, diode_limit, THERMAL_VOLTAGE
 };

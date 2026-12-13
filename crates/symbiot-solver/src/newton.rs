@@ -88,9 +88,7 @@ pub(crate) fn solve_with(
 /// Unlike a step, this leaves reactive elements alone:
 /// an operating point has no history to integrate, so a capacitor stays the open circuit it stamps as.
 fn linearise(netlist: &Netlist, junction: &[f64]) -> Netlist {
-    companion::replaced(netlist, |slot, element| {
-        companion::diode_companion(element, junction[slot])
-    })
+    companion::replaced(netlist, |slot, element| element.tangent(junction[slot]))
 }
 
 #[cfg(test)]

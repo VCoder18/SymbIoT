@@ -9,13 +9,13 @@
 //! the clock, the element history, the junction guesses, the instant netlist, the coefficients, the method and the netlist itself.
 //! That is the whole change. The step itself is the same step.
 
-use symbiot_core::{Element, Netlist, SolveError};
+use symbiot_core::{currents, history, Coefficients, Element, History, Netlist, SolveError};
 
 use crate::companion;
-use crate::integrator::{Coefficients, Integrator};
+use crate::integrator::Integrator;
 use crate::newton::{self, NewtonOptions};
 use crate::run::{Frame, Recorder};
-use crate::state::{cold, History};
+use crate::state::cold;
 use crate::time::Time;
 
 /// A circuit integrating forward in time, as a value the caller owns.
@@ -232,8 +232,8 @@ impl<'a> Simulation<'a> {
 
         // Read the currents before the history moves:
         // they belong to the step that was just solved, not tho the state it leaves behind.
-        let currents = companion::currents_at(&self.instant, &x, &self.history, k);
-        self.history = companion::history_after(&self.instant, &self.history, &x, k);
+        let currents = currents(&self.instant, &x, &self.history, k);
+        self.history = history(&self.instant, &self.history, &x, k);
         self.t = t;
         sink.record(Frame { t, x, currents });
         Ok(())

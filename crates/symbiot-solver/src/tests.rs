@@ -270,7 +270,7 @@ fn a_diode_netlist_simulates() {
 
     // KCL, read from the frame: the source, the resistor and the diode all carry
     // the same 4.4258 mA. The diode's current is the one no branch row holds, so
-    // this is the check that `currents_at` recovers it and not a neighbour's.
+    // this is the check that `currents` recovers it and not a neighbour's.
     let current = frames[1].currents[1];
     assert!((frames[1].currents[0] + current).abs() < 1e-15);
     assert!(

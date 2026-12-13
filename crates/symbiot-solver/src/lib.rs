@@ -15,7 +15,8 @@ mod run;
 
 use symbiot_core::{Netlist, SolveError};
 
-pub use integrator::{BackwardEuler, Coefficients, Integrator, Trapezoidal};
+pub use integrator::{BackwardEuler, Integrator, Trapezoidal};
+pub use symbiot_core::Coefficients;
 pub use newton::{solve_nonlinear, NewtonOptions};
 pub use probe::{capture, Probe, Trace};
 pub use run::{Frame, Plan, Recorder, VecRecorder};
@@ -29,7 +30,7 @@ pub use time::Time;
 /// uncharged set of reactive elements. Each later frame is the solution one
 /// `plan.dt` after the one before it.
 ///
-/// A step is a pure transition — `history_after` takes the old state and returns
+/// A step is a pure transition — `history` takes the old state and returns
 /// a new one — so a step-size policy that rejects a step can retry from the state
 /// it started with. Nothing in the loop mutates history in place.
 pub fn simulate(

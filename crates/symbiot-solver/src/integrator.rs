@@ -9,14 +9,7 @@
 //!
 //! Adding a method is adding a row to that table, not touching an element.
 
-/// One method's row of the table.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Coefficients {
-    pub a0: f64,
-    pub a1: f64,
-    pub a2: f64,
-    pub b1: f64,
-}
+use symbiot_core::Coefficients;
 
 /// A one-step rule for turning `dq/dt` into an algebraic relation.
 ///

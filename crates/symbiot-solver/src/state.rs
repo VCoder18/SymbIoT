@@ -1,15 +1,6 @@
 //! What a reactive element remembers between steps.
 
-/// An element's state and its rate, both as of the last accepted step.
-///
-/// `q` is the state itself — charge for a capacitor, flux linkage for an
-/// inductor — and `f` is its rate: current and voltage respectively
-/// Backward Euler reads `q` only; trapezoidal reads both. That difference is the whole reason this struct has two fields instead of one.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct History {
-    pub q: f64,
-    pub f: f64,
-}
+pub(crate) use symbiot_core::History;
 
 /// One cold slot per element, in netlist order.
 ///
