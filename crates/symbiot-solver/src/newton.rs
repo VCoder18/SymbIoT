@@ -1,13 +1,11 @@
 //! The operating point of a circuit that contains a diode.
 //!
 //! Newton's method here is one loop: linearise every diode at its current junction voltage,
-//! hand the linear solver a netlist with no diode left in it, and repeat from the answer until no junction moved.
-//! Each pass is the same `solve_dc` the linear path already trusts,
+//! stamp the result into an assembly and solve it, and repeat from the answer until no junction moved.
+//! Each pass is the same linear solve the linear path already trusts,
 //! which is why the device law and the matrix never have to know about each other.
 
-use symbiot_core::{
-    diode_limit, solve_dc, Element, Netlist, SolveError,
-};
+use symbiot_core::{diode_limit, Assembly, Element, Netlist, SolveError};
 
 use crate::companion;
 
@@ -33,8 +31,8 @@ impl Default for NewtonOptions {
 
 /// Solves the operating point, linearising every diode as it goes.
 ///
-/// A netlist with no diode returns on the first pass: the loop body is then just `solve_dc`,
-/// so there is no second code path to drift.
+/// A netlist with no diode returns on the first pass: the loop body is then just
+/// one refill and one solve, so there is no second code path to drift.
 pub fn solve_nonlinear(netlist: &Netlist, options: NewtonOptions) -> Result<Vec<f64>, SolveError> {
     netlist.validate()?;
 
@@ -42,7 +40,8 @@ pub fn solve_nonlinear(netlist: &Netlist, options: NewtonOptions) -> Result<Vec<
     // index whether or not that element is a diode.
     let mut junction = vec![0.0_f64; netlist.elements.len()];
 
-    solve_with(netlist, &mut junction, options, |guess| {
+    let mut assembly = Assembly::default();
+    solve_with(netlist, &mut junction, options, &mut assembly, |guess| {
         linearise(netlist, guess)
     })
 }
@@ -51,16 +50,20 @@ pub fn solve_nonlinear(netlist: &Netlist, options: NewtonOptions) -> Result<Vec<
 ///
 /// `junction` is the starting guess and is left holding the final one,
 /// so a caller stepping through time can start each step from the answer before it instead of from rest.
+/// `assembly` is the matrix the loop solves in, passed in so a run can keep it
+/// across steps and reuse the factor while the stamped values repeat.
 /// `linearise` builds the netlist to solve for a given guess —
 /// a diode's tangent, plus whatever else that caller's step needs.
 pub(crate) fn solve_with(
     netlist: &Netlist,
     junction: &mut [f64],
     options: NewtonOptions,
+    assembly: &mut Assembly,
     mut linearise: impl FnMut(&[f64]) -> Netlist,
 ) -> Result<Vec<f64>, SolveError> {
     for _ in 0..options.max_iterations {
-        let x = solve_dc(&linearise(junction))?;
+        assembly.refill(&linearise(junction))?;
+        let x = assembly.solve()?;
         
         let mut settled = true;
         for (slot, element) in netlist.elements.iter().enumerate() {

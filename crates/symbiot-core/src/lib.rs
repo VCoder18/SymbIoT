@@ -18,7 +18,7 @@ pub use diode::{
 };
 pub use error::SolveError;
 pub use linalg::{DenseSolver, LinearSolver};
-pub use mna::{solve_dc, solve_dc_with};
+pub use mna::{solve_dc, solve_dc_with, Assembly};
 pub use netlist::{Element, Netlist};
 pub use schematic::{build, BuildError, Built, Component, ComponentId, Kind, Pin, Schematic, Wire};
 pub use waveform::Waveform;

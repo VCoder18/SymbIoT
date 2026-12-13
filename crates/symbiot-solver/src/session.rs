@@ -9,7 +9,7 @@
 //! the clock, the element history, the junction guesses, the instant netlist, the coefficients, the method and the netlist itself.
 //! That is the whole change. The step itself is the same step.
 
-use symbiot_core::{currents, history, Coefficients, Element, History, Netlist, SolveError};
+use symbiot_core::{currents, history, Assembly, Coefficients, Element, History, Netlist, SolveError};
 
 use crate::companion;
 use crate::integrator::Integrator;
@@ -51,6 +51,10 @@ pub struct Simulation<'a> {
     /// The circuit as it stands at the step being solved. Built once and refilled,
     /// because a fresh netlist per step would be a fresh allocation per step for no answer.
     instant: Netlist,
+    /// The matrix and the factor of the current step, refilled in place.
+    /// A run is the only caller that solves the same circuit a thousand times,
+    /// so it is the only place a factor is worth keeping.
+    assembly: Assembly,
     /// Whether the initial condition has been handed over. It goes to the first sink that asks,
     /// so a caller never has to know that a run has a frame before its first step.
     started: bool
@@ -89,6 +93,7 @@ impl<'a> Simulation<'a> {
             history: cold(netlist.elements.len()),
             junction: vec![0.0_f64; netlist.elements.len()],
             instant: netlist.clone(),
+            assembly: Assembly::default(),
             started: false,
         })
     }
@@ -226,9 +231,13 @@ impl<'a> Simulation<'a> {
     ) -> Result<(), SolveError> {
         self.netlist.at_into(t.as_seconds(), &mut self.instant);
 
-        let x = newton::solve_with(&self.instant, &mut self.junction, self.options, |guess| {
-            companion::step_netlist(&self.instant, &self.history, k, guess)
-        })?;
+        let x = newton::solve_with(
+            &self.instant,
+            &mut self.junction,
+            self.options,
+            &mut self.assembly,
+            |guess| companion::step_netlist(&self.instant, &self.history, k, guess),
+        )?;
 
         // Read the currents before the history moves:
         // they belong to the step that was just solved, not tho the state it leaves behind.

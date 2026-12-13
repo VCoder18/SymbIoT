@@ -20,31 +20,41 @@ pub trait LinearSolver {
     fn solve(&self, matrix: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, SolveError>;
 }
 
-/// Gaussian elimination with partial pivoting: the default until a measurement
-/// says a factored or sparser solver pays for itself.
+/// The reference implementation: dense Gaussian elimination with partial pivoting.
+///
+/// The trait is the seam for a caller that brings its own solver, and this is the
+/// implementation the product paths use.
 pub struct DenseSolver;
 
 impl LinearSolver for DenseSolver {
     fn solve(&self, matrix: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, SolveError> {
-        let mut matrix = matrix.to_vec();
-        let mut rhs = rhs.to_vec();
-        gaussian_solve(&mut matrix, &mut rhs)
+        Ok(factor(matrix)?.substitute(rhs))
     }
 }
 
-/// Solves `matrix * x = rhs` by Gaussian elimination with partial pivoting.
-/// Both arguments are consumed and left in reduced form.
-pub(crate) fn gaussian_solve(
-    matrix: &mut [Vec<f64>],
-    rhs: &mut [f64],
-) -> Result<Vec<f64>, SolveError> {
-    let n = rhs.len();
+/// One elimination, kept: the reduced matrix and the row order it ended in.
+///
+/// Only the lower triangle's multipliers and the upper triangle's entries are
+/// stored, so one factor can serve any number of right-hand sides — which is
+/// what a time step with a fixed `dt` and no diode is.
+#[derive(Debug)]
+pub(crate) struct Factor {
+    lu: Vec<Vec<f64>>,
+    /// `perm[position]` is the row of the original matrix that sat there after
+    /// the swaps. Substitution applies the same order to the right-hand side.
+    perm: Vec<usize>,
+}
+
+/// Eliminates `matrix` once. Partial pivoting, same threshold as before.
+pub(crate) fn factor(matrix: &[Vec<f64>]) -> Result<Factor, SolveError> {
+    let n = matrix.len();
+    let mut lu = matrix.to_vec();
+    let mut perm: Vec<usize> = (0..n).collect();
 
     for col in 0..n {
-        // Partial pivot: pick the largest magnitude in this column.
         let mut pivot = col;
-        let mut max = matrix[col][col].abs();
-        for (r, row) in matrix.iter().enumerate().skip(col + 1) {
+        let mut max = lu[col][col].abs();
+        for (r, row) in lu.iter().enumerate().take(n).skip(col + 1) {
             if row[col].abs() > max {
                 max = row[col].abs();
                 pivot = r;
@@ -54,32 +64,53 @@ pub(crate) fn gaussian_solve(
             return Err(SolveError::Singular { index: col });
         }
         if pivot != col {
-            matrix.swap(col, pivot);
-            rhs.swap(col, pivot);
+            lu.swap(col, pivot);
+            perm.swap(col, pivot);
         }
 
-        let pv = matrix[col][col];
+        let pv = lu[col][col];
         for r in (col + 1)..n {
-            let factor = matrix[r][col] / pv;
-            if factor != 0.0 {
-                let (head, tail) = matrix.split_at_mut(r);
-                let pivot_row = &head[col];
-                let row = &mut tail[0];
-                for (v, p) in row[col..].iter_mut().zip(&pivot_row[col..]) {
-                    *v -= factor * p;
-                }
-                rhs[r] -= factor * rhs[col];
+            let multiplier = lu[r][col] / pv;
+            // The multiplier goes back into the slot it was read from.
+            // `row[col] - multiplier * pv` is near zero, not exactly zero, and a
+            // forward substitution that read that residue instead of the
+            // multiplier would be wrong by an epsilon the back substitution
+            // then multiplies.
+            lu[r][col] = multiplier;
+            let (head, tail) = lu.split_at_mut(r);
+            let pivot_row = &head[col];
+            for (v, p) in tail[0][(col + 1)..]
+                .iter_mut()
+                .zip(&pivot_row[(col + 1)..])
+            {
+                *v -= multiplier * p;
             }
         }
     }
 
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        let mut sum = rhs[i];
-        for j in (i + 1)..n {
-            sum -= matrix[i][j] * x[j];
+    Ok(Factor { lu, perm })
+}
+
+impl Factor {
+    /// Solves with the stored elimination for a new right-hand side.
+    pub(crate) fn substitute(&self, rhs: &[f64]) -> Vec<f64> {
+        let n = self.lu.len();
+        let mut b: Vec<f64> = (0..n).map(|row| rhs[self.perm[row]]).collect();
+
+        for col in 0..n {
+            for r in (col + 1)..n {
+                b[r] -= self.lu[r][col] * b[col];
+            }
         }
-        x[i] = sum / matrix[i][i];
+
+        let mut x = vec![0.0_f64; n];
+        for i in (0..n).rev() {
+            let mut sum = b[i];
+            for (j, value) in x.iter().enumerate().take(n).skip(i + 1) {
+                sum -= self.lu[i][j] * value;
+            }
+            x[i] = sum / self.lu[i][i];
+        }
+        x
     }
-    Ok(x)
 }

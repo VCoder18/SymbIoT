@@ -194,3 +194,42 @@ fn a_source_that_still_has_a_shape_is_refused_rather_than_read_as_its_level() {
     };
     assert_eq!(solve_dc(&netlist), Err(SolveError::TimeVarying { element: 0 }));
 }
+
+#[test]
+fn an_unchanged_matrix_is_factored_once() {
+    // A divider at a fixed step size: the companions depend on `dt`, not on the
+    // guess, so the stamped matrix is the same on every refill.
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Resistor { a: 1, b: 2, r: 1e3 },
+            Element::Resistor { a: 2, b: 0, r: 1e3 },
+        ],
+    };
+    let mut assembly = Assembly::default();
+    for _ in 0..100 {
+        assembly.refill(&netlist).unwrap();
+        let _ = assembly.solve().unwrap();
+    }
+    assert_eq!(assembly.factorisations(), 1);
+}
+
+#[test]
+fn a_changed_matrix_is_factored_again() {
+    let mut netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Resistor { a: 1, b: 0, r: 1e3 },
+        ],
+    };
+    let mut assembly = Assembly::default();
+    assembly.refill(&netlist).unwrap();
+    let first = assembly.solve().unwrap();
+    netlist.elements[1] = Element::Resistor { a: 1, b: 0, r: 2e3 };
+    assembly.refill(&netlist).unwrap();
+    let second = assembly.solve().unwrap();
+    assert_eq!(assembly.factorisations(), 2);
+    assert_ne!(first, second);
+}
