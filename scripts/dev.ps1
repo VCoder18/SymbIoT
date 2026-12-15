@@ -17,17 +17,27 @@ if (-not (Test-Path $viteEntry)) {
     throw "Vite is not installed at $viteEntry. Run npm install in apps\symbiot-tauri first."
 }
 
+# Run from the app folder so the argument has no spaces: the vault path does,
+# and Start-Process does not quote -ArgumentList entries.
+$viteArgs = "node_modules\vite\bin\vite.js"
+
 function Test-PortOpen {
     param([int]$Port)
-    $client = New-Object System.Net.Sockets.TcpClient
-    try {
-        $task = $client.ConnectAsync("127.0.0.1", $Port)
-        return $task.Wait(200) -and $client.Connected
-    } catch {
-        return $false
-    } finally {
-        $client.Close()
+    # Vite binds `localhost`, which on Windows is usually ::1 only, so try
+    # both loopback addresses instead of assuming 127.0.0.1.
+    foreach ($address in @([System.Net.IPAddress]::Loopback, [System.Net.IPAddress]::IPv6Loopback)) {
+        $client = New-Object System.Net.Sockets.TcpClient($address.AddressFamily)
+        try {
+            $task = $client.ConnectAsync($address, $Port)
+            if ($task.Wait(200) -and $client.Connected) {
+                return $true
+            }
+        } catch {
+        } finally {
+            $client.Close()
+        }
     }
+    return $false
 }
 
 $vite = $null
@@ -36,10 +46,11 @@ try {
         Write-Host "Vite is already listening on http://localhost:1420, reusing it." -ForegroundColor Cyan
     } else {
         Write-Host "Starting Vite dev server..." -ForegroundColor Cyan
-        $vite = Start-Process -FilePath $node -ArgumentList @($viteEntry) -WorkingDirectory $app -PassThru -NoNewWindow
+        $vite = Start-Process -FilePath $node -ArgumentList $viteArgs -WorkingDirectory $app -PassThru -NoNewWindow
 
         $deadline = (Get-Date).AddSeconds(40)
         while (-not (Test-PortOpen -Port 1420)) {
+            $vite.Refresh()
             if ($vite.HasExited) {
                 throw "Vite exited before listening on port 1420 (exit $($vite.ExitCode))."
             }
