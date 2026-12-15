@@ -5,16 +5,18 @@
 //! loop, the integration coefficients and the element history live here.
 
 mod companion;
+mod event;
 mod integrator;
 mod newton;
 mod probe;
+mod run;
 mod session;
 mod state;
 mod time;
-mod run;
 
 use symbiot_core::{Netlist, SolveError};
 
+pub use event::{Edge, Event, EventHit, RunError};
 pub use integrator::{BackwardEuler, Integrator, Trapezoidal};
 pub use symbiot_core::Coefficients;
 pub use newton::{solve_nonlinear, NewtonOptions};

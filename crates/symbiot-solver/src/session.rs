@@ -12,11 +12,16 @@
 use symbiot_core::{currents, history, Assembly, Coefficients, Element, History, Netlist, SolveError};
 
 use crate::companion;
+use crate::event::{Event, EventHit, RunError};
 use crate::integrator::Integrator;
 use crate::newton::{self, NewtonOptions};
 use crate::run::{Frame, Recorder};
 use crate::state::cold;
 use crate::time::Time;
+
+/// What one step produces: the solution, the currents, and the history the next
+/// step must start from. Named so the signature says what the three vectors are.
+type StepState = (Vec<f64>, Vec<f64>, Vec<History>);
 
 /// A circuit integrating forward in time, as a value the caller owns.
 ///
@@ -27,8 +32,10 @@ use crate::time::Time;
 /// The clock is the only thing that moves it forward.
 /// [`advance_to`](Simulation::advance_to) is the same step with the width of the ask chosen by the caller instead of by `dt`.
 ///
-/// Not here, on purpose: an adaptive step, and an early stop.
+/// Not here, on purpose: an adaptive step.
 /// A step is always asked for; nothing in here decides to take one on its own.
+/// A run stops early only when the caller names the event to stop at, and even
+/// then it stops on a solved instant, never between two of them.
 pub struct Simulation<'a> {
     /// Owned, not borrowed: an edit at a reached instant is part of running a circuit,
     /// and a borrowed circuit cannot be edited while it is being run.
@@ -136,11 +143,12 @@ impl<'a> Simulation<'a> {
     /// A caller that cares where the circuit bends asks [`advance_to`](Simulation::advance_to)
     /// for the corner and lands on it.
     pub fn advance(&mut self, steps: usize, sink: &mut dyn Recorder) -> Result<(), SolveError> {
+        // Frame 0 belongs to a run that was opened, not to a step that was taken,
+        // so a zero-step advance still hands it over.
         self.start(sink);
         for _ in 0..steps {
             let t = self.t + self.dt;
-            let k = self.coefficients;
-            self.step(t, k, sink)?;
+            self.walk(t, &[], None, sink)?;
         }
         Ok(())
     }
@@ -155,20 +163,7 @@ impl<'a> Simulation<'a> {
     ///
     /// Progress is guaranteed, not argued: the clock is whole nanoseconds, so a step is at least one of them.
     pub fn advance_to(&mut self, deadline: Time, sink: &mut dyn Recorder) -> Result<(), SolveError> {
-        self.start(sink);
-        while self.t < deadline {
-            let h = (deadline - self.t).min(self.dt);
-            // A step of `dt` uses the row computed at construction; a shorter one asks the method,
-            // because a row is a function of the width and there is no width teh handle has a row for yet.
-            let k = if h == self.dt {
-                self.coefficients
-            } else {
-                self.method.coefficients(h.as_seconds())
-            };
-            let t = self.t + h;
-            self.step(t, k, sink)?;
-        }
-        Ok(())
+        self.walk(deadline, &[], None, sink).map(|_| ())
     }
 
     /// Replaces one element with another of the same kind, on the same nets, in a circuit whose frames keep their width.
@@ -221,14 +216,23 @@ impl<'a> Simulation<'a> {
         self.started = true;
     }
 
-    /// One step, ending at `t`. The clock moves last: a step that failed to settle has not happened,
-    /// so the next call starts from the last frame a sink saw rather than from the instant that failed.
-    fn step(
+    /// One step's state change, ending at `t`: the solution, the currents, and
+    /// the history the next step must start from.
+    ///
+    /// Neither the clock nor the history is moved here. A step that has to be
+    /// retried at a shorter width — the event bisection — must be able to take
+    /// this twice without a sink seeing the first one, and the state it starts
+    /// from has to be the state before the first attempt. So both moves belong to
+    /// the caller, and the success path is the only one that commits them.
+    ///
+    /// Nothing is kept from the step on the chance that someone will aim at one:
+    /// a caller that aims a run already holds every frame, and hands the one at
+    /// the clock back as `before`.
+    fn solve_step(
         &mut self,
         t: Time,
         k: Coefficients,
-        sink: &mut dyn Recorder,
-    ) -> Result<(), SolveError> {
+    ) -> Result<StepState, SolveError> {
         self.netlist.at_into(t.as_seconds(), &mut self.instant);
 
         let x = newton::solve_with(
@@ -240,12 +244,198 @@ impl<'a> Simulation<'a> {
         )?;
 
         // Read the currents before the history moves:
-        // they belong to the step that was just solved, not tho the state it leaves behind.
+        // they belong to the step that was just solved, not to the state it leaves behind.
         let currents = currents(&self.instant, &x, &self.history, k);
-        self.history = history(&self.instant, &self.history, &x, k);
+        let next = history(&self.instant, &self.history, &x, k);
+        Ok((x, currents, next))
+    }
+
+    /// Walks to `deadline`, stopping early if one of `events` is crossed.
+    ///
+    /// With no events this is `advance_to` with the clock rules attached. With
+    /// events, the bracket is read against `before` and a crossing is located by
+    /// shortening the step and re-solving from the instant it started at.
+    ///
+    /// `before` is the frame at the clock when the walk starts. It is copied into
+    /// one buffer that is reused for every step of the walk, so a walk with no
+    /// events copies nothing and a walk with events allocates once.
+    fn walk(
+        &mut self,
+        deadline: Time,
+        events: &[Event],
+        before: Option<&Frame>,
+        sink: &mut dyn Recorder,
+    ) -> Result<Option<EventHit>, SolveError> {
+        self.start(sink);
+        // The frame at the clock, kept only when something is aimed at it: a run
+        // with no events pays neither the copy nor the allocation.
+        let mut previous = match before {
+            Some(frame) if !events.is_empty() => frame.clone(),
+            _ => Frame { t: Time::ZERO, x: Vec::new(), currents: Vec::new() },
+        };
+        while self.t < deadline {
+            let h = (deadline - self.t).min(self.dt);
+            let k = if h == self.dt {
+                self.coefficients
+            } else {
+                self.method.coefficients(h.as_seconds())
+            };
+            let t = self.t + h;
+            let (x, currents, next) = self.solve_step(t, k)?;
+            let now = Frame { t, x, currents };
+
+            if events.is_empty() {
+                self.history = next;
+                self.t = t;
+                sink.record(now);
+                continue;
+            }
+
+            let crossed = (0..events.len()).find(|&index| {
+                events[index].crossed(events[index].value(&previous), events[index].value(&now))
+            });
+
+            let Some(index) = crossed else {
+                // The step is the state now, and its history is the only thing
+                // the next step needs: the vector moves in, no clone.
+                self.history = next;
+                previous.t = now.t;
+                previous.x.clear();
+                previous.x.extend_from_slice(&now.x);
+                previous.currents.clear();
+                previous.currents.extend_from_slice(&now.currents);
+                self.t = t;
+                sink.record(now);
+                continue;
+            };
+
+            // The step that crossed is not committed: `self.t` and `self.history`
+            // still name the instant it started from, and neither is written by
+            // the bisection, so there is nothing to save. Only Newton's junction
+            // guesses moved, and `locate` reseeds those from `previous`.
+            let event = events[index];
+            let tolerance = event.tolerance.unwrap_or_else(|| self.default_tolerance());
+            let at = self.locate(&previous, event, tolerance, h, sink)?;
+            return Ok(Some(EventHit { event: index, at }));
+        }
+        Ok(None)
+    }
+
+    /// Puts the junction guesses back to the solution the step started from.
+    ///
+    /// `solve_step` commits nothing, so the clock and the history already name
+    /// the instant the step started from; the junction guesses are the one thing
+    /// Newton moves in place. The honest seed for a retried step is the solved
+    /// voltage across each diode at that instant, not the attempt that ran last:
+    /// otherwise the bisection path depends on which width was tried before, and
+    /// "did this width cross" stops being a function of width.
+    fn reseed(&mut self, before: &[f64]) {
+        for (slot, element) in self.netlist.elements.iter().enumerate() {
+            if let Element::Diode { a, b, .. } = *element {
+                self.junction[slot] = before[a] - before[b];
+            }
+        }
+    }
+
+    /// Narrows the step that crossed until it lands within `tolerance` of it.
+    ///
+    /// `hi` always crosses and `lo` never does, so the bisection converges on the
+    /// shortest width that still lands on the far side — which is what makes the
+    /// reported time at or after the crossing rather than before it.
+    ///
+    /// `before` is the frame at the clock: it is the bracket's near end and the
+    /// seed `reseed` gives the junction guesses. Neither the clock nor the history
+    /// is written until the landing is solved, so each attempt starts from the
+    /// same instant by construction.
+    fn locate(
+        &mut self,
+        before: &Frame,
+        event: Event,
+        tolerance: Time,
+        h_full: Time,
+        sink: &mut dyn Recorder,
+    ) -> Result<Time, SolveError> {
+        let t0 = self.t;
+        let mut lo = Time::ZERO;
+        let mut hi = h_full;
+
+        while hi - lo > tolerance {
+            let mid = Time::from_nanos((lo.as_nanos() + hi.as_nanos()) / 2);
+            if mid == lo {
+                // The grid is whole nanoseconds; a shorter step does not exist.
+                break;
+            }
+            self.reseed(&before.x);
+            let k = self.method.coefficients(mid.as_seconds());
+            let (x, currents, _) = self.solve_step(t0 + mid, k)?;
+            let attempt = Frame { t: t0 + mid, x, currents };
+            if event.crossed(event.value(before), event.value(&attempt)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+
+        self.reseed(&before.x);
+        let t = t0 + hi;
+        let k = self.method.coefficients(hi.as_seconds());
+        let (x, currents, next) = self.solve_step(t, k)?;
+        // The landing is the state the run continues from; this is the one step
+        // of the bisection whose end state is kept.
+        self.history = next;
         self.t = t;
         sink.record(Frame { t, x, currents });
-        Ok(())
+        Ok(t)
+    }
+
+    /// A tenth of a step, and never less than the clock can hold.
+    fn default_tolerance(&self) -> Time {
+        Time::from_nanos((self.dt.as_nanos() / 10).max(1))
+    }
+
+    /// Advances to `deadline`, stopping early at the first of `events` to cross.
+    ///
+    /// `before` is the frame at the clock — the last frame a sink was given. A
+    /// crossing is only visible between two solved instants, so the frame is the
+    /// bracket's near end; a frame from another instant is refused rather than
+    /// bracketing two instants that are not adjacent. The host already holds every
+    /// frame, so keeping a second copy per step so the run can answer itself would
+    /// cost every caller that never aims a run at anything.
+    ///
+    /// A deadline at or behind the clock takes no step and returns `Ok(None)`,
+    /// as `advance_to` does; a run that was never started still hands frame 0
+    /// over, because opening is not a step.
+    pub fn run_until(
+        &mut self,
+        deadline: Time,
+        events: &[Event],
+        before: &Frame,
+        sink: &mut dyn Recorder,
+    ) -> Result<Option<EventHit>, RunError> {
+        if before.t != self.t {
+            return Err(RunError::FrameNotAtClock { frame: before.t, clock: self.t });
+        }
+        for (index, event) in events.iter().enumerate() {
+            if event.node >= self.netlist.num_nodes {
+                return Err(RunError::UnknownNode { event: index, node: event.node });
+            }
+            // A frame the run handed out is never narrower than ground plus every
+            // net; one that is would be indexed by the diode reseed below, not
+            // only by the event, so it is refused for the same reason.
+            if event.node >= before.x.len() || before.x.len() < self.netlist.num_nodes {
+                return Err(RunError::ShortState {
+                    event: index,
+                    node: event.node,
+                    len: before.x.len(),
+                });
+            }
+            if !event.level.is_finite()
+                || event.tolerance.is_some_and(|tolerance| tolerance == Time::ZERO)
+            {
+                return Err(RunError::InvalidEvent { event: index });
+            }
+        }
+        Ok(self.walk(deadline, events, Some(before), sink)?)
     }
 
     /// How wide a frame would be if `slot` held `element`.

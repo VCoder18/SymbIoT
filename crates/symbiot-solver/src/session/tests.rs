@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::event::Edge;
 use crate::integrator::BackwardEuler;
 use crate::run::{Plan, VecRecorder};
 use symbiot_core::{Element, Waveform};
@@ -560,4 +561,152 @@ fn a_run_can_move_between_threads() {
     fn movable<T: Send>() {}
 
     movable::<Simulation<'static>>();
+}
+
+/// A 1 ms RC charging to 5 V: the voltage crosses 2.5 V at `τ · ln 2`.
+fn charging() -> Netlist {
+    Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Resistor { a: 1, b: 2, r: 1e3 },
+            Element::Capacitor { a: 2, b: 0, c: 1e-6 },
+        ],
+    }
+}
+
+/// The frame a fresh run hands over: every net at 0 V, and therefore the state
+/// its first step starts from.
+fn at_rest(sim: &mut Simulation<'_>) -> Frame {
+    let mut recorder = VecRecorder::default();
+    sim.advance(0, &mut recorder).expect("a run opens");
+    recorder.frames.remove(0)
+}
+
+#[test]
+fn a_run_stops_where_the_voltage_crosses() {
+    let mut sim = Simulation::new(&charging(), step(), &BackwardEuler, NewtonOptions::default())
+        .unwrap();
+    let before = at_rest(&mut sim);
+    let hit = sim
+        .run_until(
+            Time::from_seconds(5e-3),
+            &[Event::crosses(2, 2.5, Edge::Rising)],
+            &before,
+            &mut VecRecorder::default(),
+        )
+        .unwrap()
+        .expect("2.5 V is crossed while charging to 5 V");
+
+    assert_eq!(hit.event, 0);
+    let expected = 1e-3 * std::f64::consts::LN_2;
+    let at = hit.at.as_seconds();
+    assert!(
+        (at - expected).abs() < 0.02 * expected,
+        "stopped at {at} s, expected about {expected} s",
+    );
+    // At or after the crossing, never before it.
+    assert_eq!(sim.time(), hit.at);
+}
+
+#[test]
+fn a_run_with_no_crossing_reaches_its_deadline() {
+    let mut sim = Simulation::new(&charging(), step(), &BackwardEuler, NewtonOptions::default())
+        .unwrap();
+    let before = at_rest(&mut sim);
+    let hit = sim
+        .run_until(
+            Time::from_seconds(1e-4),
+            &[Event::crosses(2, 4.9, Edge::Rising)],
+            &before,
+            &mut VecRecorder::default(),
+        )
+        .unwrap();
+    assert!(hit.is_none());
+    assert_eq!(sim.time(), Time::from_seconds(1e-4));
+}
+
+#[test]
+fn an_event_on_a_missing_net_is_refused_by_name() {
+    let mut sim = Simulation::new(&charging(), step(), &BackwardEuler, NewtonOptions::default())
+        .unwrap();
+    let before = at_rest(&mut sim);
+    let error = sim
+        .run_until(
+            Time::from_seconds(1e-4),
+            &[Event::crosses(9, 2.5, Edge::Rising)],
+            &before,
+            &mut VecRecorder::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error, RunError::UnknownNode { event: 0, node: 9 });
+}
+
+#[test]
+fn an_event_without_the_state_it_starts_from_is_refused() {
+    let mut sim = Simulation::new(&charging(), step(), &BackwardEuler, NewtonOptions::default())
+        .unwrap();
+    let mut sink = VecRecorder::default();
+    // A frame of the right instant but too short: the event watches net 2.
+    let short = Frame { t: Time::ZERO, x: vec![0.0], currents: Vec::new() };
+    let error = sim
+        .run_until(
+            Time::from_seconds(1e-4),
+            &[Event::crosses(2, 2.5, Edge::Rising)],
+            &short,
+            &mut sink,
+        )
+        .unwrap_err();
+
+    assert_eq!(error, RunError::ShortState { event: 0, node: 2, len: 1 });
+    // Refused before the walk: no frame 0, no move, so the caller can fix the
+    // argument and re-enter without a duplicate first frame.
+    assert!(sink.frames.is_empty());
+    assert_eq!(sim.time(), Time::ZERO);
+}
+
+#[test]
+fn a_level_already_behind_the_clock_is_not_crossed_again() {
+    // One time constant: the capacitor is at about 3.16 V, already above the
+    // level. A run that used a stale zero state would see 0 -> 3.16 V and report
+    // a rising crossing on its first step.
+    let mut sim = Simulation::new(&charging(), step(), &BackwardEuler, NewtonOptions::default())
+        .unwrap();
+    let mut recorder = VecRecorder::default();
+    sim.advance(1_000, &mut recorder).unwrap();
+    let before = recorder.frames.last().unwrap().clone();
+
+    let hit = sim
+        .run_until(
+            Time::from_seconds(2e-3),
+            &[Event::crosses(2, 2.5, Edge::Rising)],
+            &before,
+            &mut VecRecorder::default(),
+        )
+        .unwrap();
+
+    assert!(hit.is_none(), "the run was already above the level");
+    assert_eq!(sim.time(), Time::from_seconds(2e-3));
+}
+
+#[test]
+fn a_frame_from_another_instant_is_refused() {
+    let mut sim = Simulation::new(&charging(), step(), &BackwardEuler, NewtonOptions::default())
+        .unwrap();
+    let before = at_rest(&mut sim);
+    sim.advance(1, &mut VecRecorder::default()).unwrap();
+
+    let error = sim
+        .run_until(
+            Time::from_seconds(2e-3),
+            &[Event::crosses(2, 2.5, Edge::Rising)],
+            &before,
+            &mut VecRecorder::default(),
+        )
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        RunError::FrameNotAtClock { frame: Time::ZERO, clock: sim.time() }
+    );
 }
