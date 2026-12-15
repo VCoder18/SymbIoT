@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "app": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/dev.ps1",
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "vitest run",
