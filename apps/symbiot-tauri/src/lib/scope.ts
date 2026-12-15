@@ -48,12 +48,16 @@ export class Ring {
         if (excess > 0) this.items.splice(0, excess);
     }
 
+    /** The samples in `[from, to]`, oldest first. */
+    between(from: number, to: number): Sample[] {
+        return this.items.filter(sample => sample.t >= from && sample.t <= to);
+    }
+
     /** The samples in the newest `span`, oldest first. */
     window(span: number): Sample[] {
         const newest = this.newest;
         if (!newest || span <= 0) return [];
-        const from = newest.t - span;
-        return this.items.filter(sample => sample.t >= from);
+        return this.between(newest.t - span, newest.t);
     }
 
     clear(): void {
@@ -107,16 +111,16 @@ export interface Column {
 export function envelope(
     samples: Sample[],
     channel: number,
-    span: number,
+    from: number,
+    to: number,
     columns: number,
 ): Column[] {
     const out: Column[] = Array.from({ length: Math.max(0, Math.floor(columns)) }, () => ({ min: Number.NaN, max: Number.NaN }));
-    const newest = samples[samples.length - 1];
-    if (!newest || span <= 0 || out.length === 0) return out;
+    const span = to - from;
+    if (!(span > 0) || out.length === 0) return out;
 
-    const from = newest.t - span;
     for (const sample of samples) {
-        if (sample.t < from) continue;
+        if (sample.t < from || sample.t > to) continue;
         const value = sample.v[channel];
         if (!Number.isFinite(value)) continue;
         const index = Math.min(

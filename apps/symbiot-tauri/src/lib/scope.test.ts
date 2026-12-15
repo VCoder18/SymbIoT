@@ -86,7 +86,7 @@ describe("stepsPerPaint", () => {
 describe("envelope", () => {
   it("splits the span into equal slices of time", () => {
     // Four columns over the 3 us the samples cover, one sample per slice.
-    const columns = envelope(samples(4, [1]), 0, 3_000, 4);
+    const columns = envelope(samples(4, [1]), 0, 0, 3_000, 4);
 
     expect(columns.map((column) => column.min)).toEqual([1, 1, 1, 1]);
   });
@@ -98,7 +98,7 @@ describe("envelope", () => {
       { t: 2, v: [1] },
       { t: 3, v: [3] },
     ];
-    const columns = envelope(rising, 0, 3, 2);
+    const columns = envelope(rising, 0, 0, 3, 2);
 
     expect(columns[0]).toEqual({ min: 0, max: 2 });
     expect(columns[1]).toEqual({ min: 1, max: 3 });
@@ -108,7 +108,7 @@ describe("envelope", () => {
     // One sample, so the only column with a value is the one at the right edge:
     // the newest instant is where the trace ends, not where it starts.
     const sparse: Sample[] = [{ t: 0, v: [5] }];
-    const columns = envelope(sparse, 0, 4_000, 4);
+    const columns = envelope(sparse, 0, -4_000, 0, 4);
 
     expect(columns[3]).toEqual({ min: 5, max: 5 });
     expect(Number.isNaN(columns[0].min)).toBe(true);
@@ -121,7 +121,7 @@ describe("envelope", () => {
       { t: 1, v: [Number.NaN] },
       { t: 2, v: [3] },
     ];
-    const columns = envelope(broken, 0, 2, 3);
+    const columns = envelope(broken, 0, 0, 2, 3);
 
     expect(columns[0]).toEqual({ min: 1, max: 1 });
     expect(columns[1]).toEqual({ min: Number.NaN, max: Number.NaN });
@@ -135,15 +135,23 @@ describe("envelope", () => {
       { t: 9_000, v: [7] },
       { t: 10_000, v: [7] },
     ];
-    const columns = envelope(recent, 0, 2_000, 1);
+    const columns = envelope(recent, 0, 8_000, 10_000, 1);
 
     expect(columns[0]).toEqual({ min: 7, max: 7 });
   });
 
   it("reads the channel it was asked for", () => {
-    const columns = envelope([{ t: 0, v: [1, 9] }], 1, 1_000, 1);
+    const columns = envelope([{ t: 0, v: [1, 9] }], 1, -1_000, 0, 1);
 
     expect(columns[0]).toEqual({ min: 9, max: 9 });
+  });
+
+  it("draws a window that ends before the newest sample", () => {
+    const all = samples(10, [1], 1_000);
+    // A window over the first half must not see the second half.
+    const columns = envelope(all, 0, 0, 4_000, 2);
+    expect(columns.every((column) => column.max === 1)).toBe(true);
+    expect(envelope(all, 0, 4_000, 9_000, 2).length).toBe(2);
   });
 });
 

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { envelope, extent, fitScale, formatVoltsPerDiv, Ring, stepsPerPaint, type Sample } from "@/lib/scope";
 import type { Schematic } from "@/lib/schematic";
 import { advanceRun, closeRun, openRun } from "@/lib/solver";
+import { Trigger, type TriggerEdge, type TriggerMode } from "@/lib/trigger";
 
 /**
  * The step the engine takes. A capacitor charging through 1 k and 1 uF has a 1ms time constant,
@@ -36,6 +37,12 @@ const DIVISIONS = 4;
 
 const COLORS = ["#2563eb", "#16a34a", "#d97706", "#dc2626"];
 
+/** Samples one window holds: the trigger's re-arm gap and auto timeout scale. */
+const WINDOW_SAMPLES = Math.round(SWEEP / DT);
+
+/** Samples after a trigger that the trigger ignores, on top of the window. */
+const HOLDOFF = 4;
+
 interface ScopeProps {
   schematic: Schematic;
   /** Changes when the circuit does, and only then: dragging a part must not restart a run. */
@@ -55,6 +62,14 @@ interface Held {
 export function Scope({ schematic, signature, pins }: ScopeProps) {
     const canvas = useRef<HTMLCanvasElement>(null);
     const ring = useRef(new Ring(CAPACITY));
+    const trigger = useRef(new Trigger({ mode: "auto", edge: "rising", level: null, holdoff: HOLDOFF, window: WINDOW_SAMPLES }));
+    const shot = useRef<{ at: number; samples: Sample[] } | null>(null);
+    const [mode, setMode] = useState<TriggerMode>("auto");
+    const [edge, setEdge] = useState<TriggerEdge>("rising");
+    /** What the open effect and the loop read: state is for the buttons, this is for the code. */
+    const settings = useRef({ mode, edge, level: null as number | null });
+    settings.current = { mode, edge, level: null };
+    const bounds = useRef<{ min: number, max: number } | null>(null);
     const frozen = useRef<Sample[] | null>(null);
     const current = useRef<Held | null>(null);
 
@@ -70,14 +85,38 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
     const latest = useRef({ schematic, pins });
     latest.current = { schematic, pins };
 
+    /**
+     * The window on screen: what Hold froze, else the trigger's last complete capture, else the newest span.
+     *
+     * A capture is taken only once the run has produced its right half, and the previous capture stays up until then.
+     * That pause is the mechanism: a window whose right half does not exist yet can only be drawn by sliding,
+     * and a sliding window is exactly what a trigger is for.
+     */
+    const view = useCallback(() => {
+        const span = SWEEP * 1e9;
+        // Hold wins over everything: the frozen samples are the picture, so the
+        // window has to end where they end, not where the run has got to.
+        const still = frozen.current;
+        if (still && still.length > 0) {
+            const end = still[still.length - 1].t;
+            return { from: end - span, end, samples: still };
+        }
+        const expired = trigger.current.setup.mode === "auto" && trigger.current.idle > 2 * WINDOW_SAMPLES;
+        const captured = expired ? null : shot.current;
+        const end = captured ? captured.at + span / 2 : (ring.current.newest?.t ?? 0);
+        const from = end - span;
+        // The rolling fallback is `window`, which is `between` with the newest
+        // end; the capture is `between` the anchor's half-span.
+        return { from, end, samples: captured?.samples ?? ring.current.window(span) };
+    }, []);
+
     const draw = useCallback(() => {
         const element = canvas.current;
         const run = current.current;
         const context = element?.getContext("2d");
         if (!element || !context || !run) return;
 
-        const span = SWEEP * 1e9;
-        const samples = frozen.current ?? ring.current.window(span);
+        const { from, end, samples } = view();
         const { width, height } = element;
         const pad = 10;
 
@@ -86,9 +125,10 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
 
         // One scale for every trace: two voltages on one screen share an axis,
         // the way a hardware scope's channels do unless they are scaled by hand.
-        const columns = run.channels.map((_, channel) => envelope(samples, channel, span, width));
-        const bounds = extent(columns.flat());
-        const scale = fitScale(bounds?.min ?? 0, bounds?.max ?? 0, DIVISIONS);
+        const columns = run.channels.map((_, channel) => envelope(samples, channel, from, end, width));
+        const visible = extent(columns.flat());
+        bounds.current = visible;
+        const scale = fitScale(visible?.min ?? 0, visible?.max ?? 0, DIVISIONS);
         const half = (scale.voltsPerDiv * DIVISIONS) / 2;
         const bottom = scale.offset - half;
         const toY = (value: number) =>
@@ -130,7 +170,7 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
         context.textAlign = "right";
         context.fillText("0 V", width - 4, toY(0) - 3);
         context.textAlign = "left";
-    }, []);
+    }, [view]);
 
     // One run per circuit. Opening it also measures a frame's width and hands over frame 0,
     // the circuit at rest, which is teh trace's first paint.
@@ -171,6 +211,9 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
                 fresh.push([{ t: 0, v: channels.map((channel) => run.x0[channel]) }]);
                 ring.current = fresh;
                 frozen.current = null;
+
+                trigger.current = new Trigger({ mode: settings.current.mode, edge: settings.current.edge, level: settings.current.level, holdoff: HOLDOFF, window: WINDOW_SAMPLES });
+                shot.current = null;
 
                 const ready = { id: run.id, width: run.width, channels, labels };
                 current.current = ready;
@@ -215,6 +258,15 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
                         throw new Error(`the run is ${held.width} wide and answered ${batch.width}`);
                     }
                     ring.current.push(batch.samples);
+                    const mid = bounds.current ? (bounds.current.min + bounds.current.max) / 2 : 0;
+                    trigger.current.observe(batch.samples, 0, settings.current.level ?? mid);
+
+                    const span = SWEEP * 1e9;
+                    const at = trigger.current.time;
+                    const newest = ring.current.newest?.t ?? 0;
+                    if (at !== null && newest >= at + span / 2 && shot.current?.at !== at) {
+                        shot.current = { at, samples: ring.current.between(at - span / 2, at + span / 2) };
+                    }
                     draw();
                 } catch (error) {
                     if (!alive || current.current?.id !== runId) return;
@@ -254,6 +306,24 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
                         }}
                     >
                         {holding ? "Resume" : "Hold"}
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={!held} onClick={() => {
+                        const next: TriggerMode = mode === "auto" ? "normal" : mode === "normal" ? "free" : "auto";
+                        setMode(next);
+                        trigger.current = new Trigger({ mode: next, edge, level: null, holdoff: HOLDOFF, window: WINDOW_SAMPLES });
+                        shot.current = null;
+                        draw();
+                    }}>
+                        {mode === "auto" ? "Auto" : mode === "normal" ? "Normal" : "Free"}
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={!held} onClick={() => {
+                        const next: TriggerEdge = edge === "rising" ? "falling" : "rising";
+                        setEdge(next);
+                        trigger.current = new Trigger({ mode, edge: next, level: null, holdoff: HOLDOFF, window: WINDOW_SAMPLES });
+                        shot.current = null;
+                        draw();
+                    }}>
+                        {edge === "rising" ? "↑" : "↓"}
                     </Button>
                     <Button
                         size="sm"
