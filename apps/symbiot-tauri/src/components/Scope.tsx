@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { envelopeCsv, csvName } from "@/lib/csv";
+import { formatReading, measure, type Measure } from "@/lib/measure";
 import { envelope, extent, fitScale, formatVoltsPerDiv, Ring, stepsPerPaint, type Sample } from "@/lib/scope";
 import type { Schematic } from "@/lib/schematic";
 import { advanceRun, closeRun, openRun } from "@/lib/solver";
@@ -64,6 +66,8 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
     const ring = useRef(new Ring(CAPACITY));
     const trigger = useRef(new Trigger({ mode: "auto", edge: "rising", level: null, holdoff: HOLDOFF, window: WINDOW_SAMPLES }));
     const shot = useRef<{ at: number; samples: Sample[] } | null>(null);
+    /** The window the measurements belong to: hold and a capture do not change between paints. */
+    const lastWindow = useRef<{ from: number; end: number; samples: Sample[]; measures: Measure[] } | null>(null);
     const [mode, setMode] = useState<TriggerMode>("auto");
     const [edge, setEdge] = useState<TriggerEdge>("rising");
     /** What the open effect and the loop read: state is for the buttons, this is for the code. */
@@ -117,6 +121,15 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
         if (!element || !context || !run) return;
 
         const { from, end, samples } = view();
+        let cache = lastWindow.current;
+        if (cache === null || cache.from !== from || cache.end !== end || cache.samples !== samples) {
+            // A held window and a finished capture are the same array with the same
+            // ends on every paint, so their numbers cannot change. The rolling window
+            // is a new array each paint, so this misses and the readout stays live.
+            cache = { from, end, samples, measures: run.channels.map((channel) => measure(samples, channel, from, end)) };
+            lastWindow.current = cache;
+        }
+        const measures = cache.measures;
         const { width, height } = element;
         const pad = 10;
 
@@ -160,6 +173,18 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
             context.fillStyle = COLORS[channel % COLORS.length];
             context.font = "11px ui-sans-serif, system-ui, sans-serif";
             context.fillText(label, 8, pad + 14 + channel * 13);
+
+            const now = measures[channel];
+            const tail = [
+                now.reading ? `Vpp ${formatReading(now.reading.peakToPeak, "V")}` : null,
+                now.reading ? `RMS ${formatReading(now.reading.rms, "V")}` : null,
+                now.periodic ? formatReading(now.periodic.frequency, "Hz") : null,
+                now.periodic ? formatReading(now.periodic.duty * 100, "%") : null,
+            ].filter((part): part is string => part !== null);
+
+            context.textAlign = "right";
+            context.fillText(tail.join(" · "), width - 6, pad + 14 + channel * 13);
+            context.textAlign = "left";
         });
 
         context.fillStyle = "#64748b";
@@ -306,6 +331,29 @@ export function Scope({ schematic, signature, pins }: ScopeProps) {
                         }}
                     >
                         {holding ? "Resume" : "Hold"}
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={!held} onClick={() => {
+                        const canvasElement = canvas.current;
+                        const run = current.current;
+                        if (!canvasElement || !run) return;
+                        // The same window `draw` used, from the same function: a file of
+                        // "the newest span" while the screen shows a trigger's capture is a file
+                        // that does not match the picture.
+                        const { from, end, samples } = view();
+                        const width = canvasElement.width;
+                        const traces = run.labels.map((label, channel) => ({
+                            label,
+                            columns: envelope(samples, channel, from, end, width),
+                        }));
+                        const blob = new Blob([envelopeCsv(traces, from, end)], { type: "text/csv" });
+                        const url = URL.createObjectURL(blob);
+                        const anchor = document.createElement("a");
+                        anchor.href = url;
+                        anchor.download = csvName(traces, from, end);
+                        anchor.click();
+                        URL.revokeObjectURL(url);
+                    }}>
+                        CSV
                     </Button>
                     <Button size="sm" variant="outline" disabled={!held} onClick={() => {
                         const next: TriggerMode = mode === "auto" ? "normal" : mode === "normal" ? "free" : "auto";

@@ -182,6 +182,21 @@ export function fitScale(
 }
 
 /**
+ * The prefix a value in volts is written in.
+ *
+ * The band decides the unit and the scale; the caller decides the precision,
+ * because a gridline is a ladder step and a reading is a measurement.
+ */
+export function voltBand(volts: number): { scale: number; suffix: "V" | "mV" | "µV"; digits: number } {
+    const magnitude = Math.abs(volts);
+    // Zero is volts, not microvolts: a band chosen by magnitude alone puts a
+    // reading of 0 V in the smallest unit the table has.
+    if (magnitude === 0 || magnitude >= 1) return { scale: 1, suffix: "V", digits: 2 };
+    if (magnitude >= 1e-3) return { scale: 1e3, suffix: "mV", digits: 1 };
+    return { scale: 1e6, suffix: "µV", digits: 1 };
+}
+
+/**
  * Volts per division as a scope writes it: `2 V`, `500 mV`, `20 µV`.
  * 
  * The unit follows the scale instead of a fixed number of decimals: 0.0005 V printed
@@ -189,10 +204,8 @@ export function fitScale(
  * the readout as if it were a measurement.
  */
 export function formatVoltsPerDiv(volts: number): string {
-    const magnitude = Math.abs(volts);
-    if (magnitude >= 1) return `${trim(String(volts))} V`;
-    if (magnitude >= 1e-3) return `${trim((volts * 1e3).toPrecision(6))} mV`;
-    return `${trim((volts * 1e6).toPrecision(6))} µV`;
+    const { scale, suffix } = voltBand(volts);
+    return `${trim((volts * scale).toPrecision(6))} ${suffix}`;
 }
 
 function trim(digits: string): string {
