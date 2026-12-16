@@ -1,7 +1,7 @@
 # SymbIoT gate. Run before every commit and at the end of every phase.
 #
 # Checks the engine crates and type-checks and unit-tests the app, but
-# deliberately does not build the Tauri binary: `cargo test` on the two engine
+# deliberately does not build the Tauri binary: `cargo test` on the three engine
 # crates touches none of Tauri's dependency tree, which keeps this fast and keeps
 # target/ small.
 
@@ -25,8 +25,8 @@ function Invoke-Step {
     if ($LASTEXITCODE -ne 0) { throw "$Name failed (exit $LASTEXITCODE)" }
 }
 
-Invoke-Step "cargo test (engine)"   { cargo test -p symbiot-core -p symbiot-solver }
-Invoke-Step "cargo clippy (engine)" { cargo clippy -p symbiot-core -p symbiot-solver -- -D warnings }
+Invoke-Step "cargo test (engine)"   { cargo test -p symbiot-core -p symbiot-solver -p symbiot-avr }
+Invoke-Step "cargo clippy (engine)" { cargo clippy -p symbiot-core -p symbiot-solver -p symbiot-avr -- -D warnings }
 Invoke-Step "cargo check (tauri)"   { cargo check -p symbiot-tauri }
 
 Push-Location "apps/symbiot-tauri"
