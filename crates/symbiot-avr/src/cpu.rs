@@ -1,4 +1,7 @@
+use std::fmt;
+
 use crate::gpio::PortState;
+use crate::hex::{self, HexError};
 
 pub(crate) const SP: usize = 93;
 pub(crate) const SREG: usize = 95;
@@ -72,6 +75,32 @@ pub struct PinEvents {
     pub events: Vec<PinEvent>,
 }
 
+/// Why a core refused an Intel HEX load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// The Intel HEX text was malformed.
+    Hex(HexError),
+    /// The image extends past the end of this core's flash.
+    NotInFlash,
+}
+
+impl From<HexError> for LoadError {
+    fn from(error: HexError) -> Self {
+        LoadError::Hex(error)
+    }
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LoadError::Hex(error) => error.fmt(f),
+            LoadError::NotInFlash => write!(f, "image does not fit in flash"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
 /// An ATmega328P core: flash, data space, program counter, cycle counter and
 /// the three GPIO ports.
 ///
@@ -125,6 +154,22 @@ impl Cpu {
         };
         cpu.reset();
         cpu
+    }
+
+    /// Loads Intel HEX text into flash, two little-endian bytes per word.
+    ///
+    /// `0xFF` holes inside the image read back as erased flash; an odd last
+    /// byte is paired with `0xFF`. Flash past the image keeps what it had.
+    pub fn load_hex(&mut self, text: &str) -> Result<(), LoadError> {
+        let image = hex::parse_hex(text)?;
+        if image.len() > self.flash.len() * 2 {
+            return Err(LoadError::NotInFlash);
+        }
+        for (index, pair) in image.chunks(2).enumerate() {
+            let high = pair.get(1).copied().unwrap_or(0xff);
+            self.flash[index] = u16::from_le_bytes([pair[0], high]);
+        }
+        Ok(())
     }
 
     /// The reference reset: stack pointer to the top of SRAM, program counter
