@@ -1,5 +1,5 @@
-//! ATmega328P AVR core: the CPU, its three GPIO ports, Intel HEX loading and
-//! a small assembler for tests.
+//! ATmega328P AVR core: the CPU, its three GPIO ports, timers, interrupts,
+//! sleep modes, Intel HEX loading and a small assembler for tests.
 //!
 //! The core executes instructions and reports pin changes; it knows nothing
 //! about analog circuits. The pin bridge is a later phase and consumes
@@ -10,6 +10,7 @@ mod cpu;
 mod exec;
 mod gpio;
 mod hex;
+mod timer;
 
 pub use assembler::{assemble, AsmError, Assembly};
 pub use cpu::{Cpu, LoadError, Pin, PinEvent, PinEvents, PinState, Port};

@@ -447,6 +447,13 @@ for (const mnem of ['SBRC', 'SBRS']) {
     });
   }
 }
+// Writes to TIFR0..2 are write-one-to-clear in the core, while this
+// generator's plain-data model has no peripheral hooks. Leave those writes
+// out; reads of the same bytes still agree.
+function writesTimerFlags(io: number): boolean {
+  return io >= 0x15 && io <= 0x17;
+}
+
 for (const mnem of ['SBIC', 'SBIS']) {
   for (let i = 0; i < 16; i++) {
     const io = ri(0, 31);
@@ -467,10 +474,14 @@ for (const mnem of ['SBI', 'CBI']) {
     const io = ri(0, 31);
     if (io >= 3 && io <= 11) continue;
     const b = ri(0, 7);
+    // Draw the initial byte before the skip so every later case keeps the
+    // same operands it had before this exclusion.
+    const value = byte();
+    if (writesTimerFlags(io)) continue;
     sweep.push({
       name: `${mnem} 0x${io.toString(16)},${b} #${i}`,
       asm: `${mnem} 0x${io.toString(16)}, ${b}`,
-      init: [[io + 32, byte()]],
+      init: [[io + 32, value]],
     });
   }
 }
@@ -484,10 +495,12 @@ for (let i = 0; i < 12; i++) {
     init: [[io + 32, byte()]],
   });
   const r = ri(0, 31);
+  const out = byte();
+  if (writesTimerFlags(io)) continue;
   sweep.push({
     name: `OUT 0x${io.toString(16)},r${r} #${i}`,
     asm: `OUT 0x${io.toString(16)}, r${r}`,
-    init: [[r, byte()]],
+    init: [[r, out]],
   });
 }
 

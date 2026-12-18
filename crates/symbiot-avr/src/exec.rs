@@ -8,11 +8,83 @@ fn is_two_word(op: u16) -> bool {
 }
 
 impl Cpu {
-    /// Executes one instruction. Called by [`Cpu::run_cycles`].
+    /// Runs one step of the core: services a pending interrupt, lets a
+    /// sleeping core retire an idle cycle, or executes one instruction. Called
+    /// by [`Cpu::run_cycles`].
+    pub(crate) fn step(&mut self) {
+        if self.sleeping {
+            self.step_sleeping();
+            return;
+        }
+        if self.interrupts_enabled()
+            && !self.interrupt_delay
+            && self.pending_interrupt().is_some()
+        {
+            self.service_interrupt();
+            return;
+        }
+        let was_enabled = self.interrupts_enabled();
+        let before = self.cycles;
+        self.execute();
+        let delta = self.cycles - before;
+        // The instruction after one that sets `I` still runs before a
+        // pending interrupt.
+        self.interrupt_delay = !was_enabled && self.interrupts_enabled();
+        self.advance_timers(delta);
+    }
+
+    /// Retires one idle core cycle while asleep. While an enabled interrupt
+    /// is pending, the core pays its wake-up time before vectoring.
+    fn step_sleeping(&mut self) {
+        if !self.interrupts_enabled() {
+            return;
+        }
+        if self.pending_interrupt().is_some() {
+            let delay = self.wake_cycles();
+            for _ in 0..delay {
+                self.cycles += 1;
+                self.advance_sleep(1);
+            }
+            self.service_interrupt();
+        } else {
+            self.cycles += 1;
+            self.advance_sleep(1);
+        }
+    }
+
+    /// Takes the highest-priority pending interrupt, clears its flag and
+    /// charges the entry cycles to the timers.
+    fn service_interrupt(&mut self) {
+        let Some(vector) = self.pending_interrupt() else {
+            return;
+        };
+        self.take_interrupt(vector);
+        self.acknowledge_interrupt(vector);
+        self.advance_timers(4);
+    }
+
+    /// Pushes the return address, clears `I`, wakes the core and jumps to the
+    /// vector's flash address, two words per vector on this part.
+    fn take_interrupt(&mut self, vector: u16) {
+        let ret = self.pc;
+        let sp = self.sp();
+        self.set_ram(sp, ret as u8);
+        self.set_ram(sp.wrapping_sub(1), (ret >> 8) as u8);
+        if self.pc22 {
+            self.set_ram(sp.wrapping_sub(2), (ret >> 16) as u8);
+        }
+        self.set_sp(sp.wrapping_sub(if self.pc22 { 3 } else { 2 }));
+        self.data[SREG] &= !0x80;
+        self.sleeping = false;
+        self.pc = ((vector as u32) * 2) % self.flash.len() as u32;
+        self.cycles += 4;
+    }
+
+    /// Executes one instruction. Called by [`Cpu::step`].
     ///
     /// This is a branch-for-branch port of the reference executor; the order
     /// of the arms is load-bearing, because several encodings overlap.
-    pub(crate) fn step(&mut self) {
+    fn execute(&mut self) {
         let opcode = self.flash_word(self.pc);
         // Top-nibble dispatch in front of the reference's if-else chain.
         // Within a bucket the arms stay in reference order, because several
@@ -904,7 +976,9 @@ impl Cpu {
                             self.data[SREG] = s;
                         } else if opcode == 0x9588 {
                             /* SLEEP, 1001 0101 1000 1000 */
-                            /* not implemented */
+                            if self.sleep_enabled() {
+                                self.sleeping = true;
+                            }
                         } else if opcode == 0x95e8 {
                             /* SPM, 1001 0101 1110 1000 */
                             /* not implemented */

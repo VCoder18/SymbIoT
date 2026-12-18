@@ -2,11 +2,13 @@ use std::fmt;
 
 use crate::gpio::PortState;
 use crate::hex::{self, HexError};
+use crate::timer::Timers;
 
 pub(crate) const SP: usize = 93;
 pub(crate) const SREG: usize = 95;
 pub(crate) const RAMPZ: usize = 0x5b;
 pub(crate) const EIND: usize = 0x5c;
+const SMCR: usize = 0x53;
 
 /// The three GPIO ports an ATmega328P has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,6 +119,9 @@ pub struct Cpu {
     pub(crate) pending: Vec<(Pin, PinState)>,
     pub(crate) events: Vec<PinEvent>,
     pub(crate) wdr: bool,
+    pub(crate) timers: Timers,
+    pub(crate) sleeping: bool,
+    pub(crate) interrupt_delay: bool,
 }
 
 impl Cpu {
@@ -151,6 +156,9 @@ impl Cpu {
             pending: Vec::new(),
             events: Vec::new(),
             wdr: false,
+            timers: Timers::new(),
+            sleeping: false,
+            interrupt_delay: false,
         };
         cpu.reset();
         cpu
@@ -182,6 +190,9 @@ impl Cpu {
         self.pending.clear();
         self.events.clear();
         self.wdr = false;
+        self.timers.reset();
+        self.sleeping = false;
+        self.interrupt_delay = false;
         // Pin states follow the registers; external input levels belong to the
         // circuit, not the core, so keep them across a reset. Data registers
         // are not cleared by a reset, so a pin that was an output stays one.
@@ -195,10 +206,12 @@ impl Cpu {
     ///
     /// Instructions are never split: asking for 1 cycle can cost 2 if the next
     /// instruction takes 2. The event timestamps say where each pin changed.
+    /// A sleeping core with no enabled source able to wake it ([`Cpu::is_idle`])
+    /// stops early, so `cycles` can be smaller than `budget`.
     pub fn run_cycles(&mut self, budget: u64) -> PinEvents {
         let start = self.cycles;
         let target = start.saturating_add(budget);
-        while self.cycles < target {
+        while self.cycles < target && !self.is_idle() {
             self.step();
         }
         PinEvents {
@@ -230,6 +243,38 @@ impl Cpu {
         let was = self.wdr;
         self.wdr = false;
         was
+    }
+
+    /// Whether `SLEEP` has stopped the core.
+    pub fn sleeping(&self) -> bool {
+        self.sleeping
+    }
+
+    /// Whether the core is asleep with no enabled interrupt able to wake it.
+    pub fn is_idle(&self) -> bool {
+        self.sleeping && !(self.interrupts_enabled() && self.any_interrupt_enabled())
+    }
+
+    /// The selected sleep mode from `SMCR`: 0 idle, 1 ADC noise reduction,
+    /// 2 power-down, 3 power-save, 6 standby, 7 extended standby.
+    pub fn sleep_mode(&self) -> u8 {
+        (self.data[SMCR] >> 1) & 0x07
+    }
+
+    /// CPU cycles the core spends waking from the selected sleep mode.
+    pub fn wake_cycles(&self) -> u64 {
+        match self.sleep_mode() {
+            0 | 1 | 6 | 7 => 4,
+            _ => 16,
+        }
+    }
+
+    pub(crate) fn sleep_enabled(&self) -> bool {
+        self.data[SMCR] & 0x01 != 0
+    }
+
+    pub(crate) fn interrupts_enabled(&self) -> bool {
+        self.data[SREG] & 0x80 != 0
     }
 
     pub(crate) fn data16(&self, addr: u16) -> u16 {
