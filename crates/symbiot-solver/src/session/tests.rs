@@ -710,3 +710,53 @@ fn a_frame_from_another_instant_is_refused() {
         RunError::FrameNotAtClock { frame: Time::ZERO, clock: sim.time() }
     );
 }
+
+#[test]
+fn the_earliest_of_several_crossings_in_one_step_is_committed() {
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource {
+                a: 1,
+                b: 0,
+                v: 0.0,
+                waveform: Some(Box::new(Waveform::Triangle {
+                    amplitude: 4.0,
+                    frequency: 100.0,
+                })),
+            },
+            Element::VoltageSource {
+                a: 2,
+                b: 0,
+                v: 0.0,
+                waveform: Some(Box::new(Waveform::Triangle {
+                    amplitude: 4.0,
+                    frequency: 97.65625,
+                })),
+            },
+        ],
+    };
+    let dt = Time::from_nanos(250_000);
+    let mut sim = Simulation::new(&netlist, dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+    let mut recorder = VecRecorder::default();
+    sim.advance(17, &mut recorder).unwrap();
+    let before = recorder.frames.last().unwrap().clone();
+    let tolerance = Time::from_nanos(100);
+
+    let hit = sim
+        .run_until(
+            Time::from_nanos(4_500_000),
+            &[
+                Event::crosses(2, 3.0, Edge::Rising).within(tolerance),
+                Event::crosses(1, 3.0, Edge::Rising).within(tolerance),
+            ],
+            &before,
+            &mut VecRecorder::default(),
+        )
+        .unwrap()
+        .expect("both watched crossings fall inside this step");
+
+    assert_eq!(hit.event, 1, "the earlier listed later source must lose");
+    assert_eq!(hit.at, Time::from_nanos(4_375_000));
+    assert_eq!(sim.time(), hit.at);
+}

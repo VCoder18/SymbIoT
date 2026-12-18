@@ -5,9 +5,13 @@
 //! loop, the integration coefficients and the element history live here.
 
 mod companion;
+mod composite;
+mod cosim;
 mod event;
 mod integrator;
+mod logic;
 mod newton;
+mod pin;
 mod probe;
 mod run;
 mod session;
@@ -16,10 +20,17 @@ mod time;
 
 use symbiot_core::{Netlist, SolveError};
 
+pub use composite::{Composite, CompositeSetup, PinChangeRecord, PinEdge, PinRead, WatchHit};
+pub use cosim::{CoSim, CoSimError, Stop};
 pub use event::{Edge, Event, EventHit, RunError};
 pub use integrator::{BackwardEuler, Integrator, Trapezoidal};
+pub use logic::{settle, LogicRule, SettleError, SETTLE_PASS_CAP};
 pub use symbiot_core::Coefficients;
 pub use newton::{solve_nonlinear, NewtonOptions};
+pub use pin::{
+    Comparator, PinDrive, PinDriver, PinError, PinModel, DEFAULT_RON, DEFAULT_R_PULLUP,
+    DEFAULT_VCC, HIGH_Z_RESISTANCE,
+};
 pub use probe::{capture, Probe, Trace};
 pub use run::{Frame, Plan, Recorder, VecRecorder};
 pub use session::{EditError, Simulation};

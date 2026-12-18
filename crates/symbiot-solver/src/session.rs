@@ -291,11 +291,27 @@ impl<'a> Simulation<'a> {
                 continue;
             }
 
-            let crossed = (0..events.len()).find(|&index| {
+            // The step that crossed is not committed: `self.t` and
+            // `self.history` still name the instant it started from. When more
+            // than one watch crosses inside the same step, locate every one
+            // from that same base and commit the physically earliest; list
+            // order only breaks exact time ties.
+            let mut best: Option<(usize, Time, Frame, Vec<History>)> = None;
+            for index in (0..events.len()).filter(|&index| {
                 events[index].crossed(events[index].value(&previous), events[index].value(&now))
-            });
+            }) {
+                let event = events[index];
+                let tolerance = event.tolerance.unwrap_or_else(|| self.default_tolerance());
+                let (at, frame, landing) = self.locate_candidate(&previous, event, tolerance, h)?;
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, best_at, _, _)| at < *best_at)
+                {
+                    best = Some((index, at, frame, landing));
+                }
+            }
 
-            let Some(index) = crossed else {
+            let Some((index, at, frame, committed)) = best else {
                 // The step is the state now, and its history is the only thing
                 // the next step needs: the vector moves in, no clone.
                 self.history = next;
@@ -308,14 +324,12 @@ impl<'a> Simulation<'a> {
                 sink.record(now);
                 continue;
             };
-
-            // The step that crossed is not committed: `self.t` and `self.history`
-            // still name the instant it started from, and neither is written by
-            // the bisection, so there is nothing to save. Only Newton's junction
-            // guesses moved, and `locate` reseeds those from `previous`.
-            let event = events[index];
-            let tolerance = event.tolerance.unwrap_or_else(|| self.default_tolerance());
-            let at = self.locate(&previous, event, tolerance, h, sink)?;
+            // The last candidate located need not be the earliest, so seed the
+            // next solve from the committed frame rather than that attempt.
+            self.reseed(&frame.x);
+            self.history = committed;
+            self.t = at;
+            sink.record(frame);
             return Ok(Some(EventHit { event: index, at }));
         }
         Ok(None)
@@ -337,7 +351,8 @@ impl<'a> Simulation<'a> {
         }
     }
 
-    /// Narrows the step that crossed until it lands within `tolerance` of it.
+    /// Narrows the step that crossed until it lands within `tolerance` of it,
+    /// returning the landing frame and the state the run would continue from.
     ///
     /// `hi` always crosses and `lo` never does, so the bisection converges on the
     /// shortest width that still lands on the far side — which is what makes the
@@ -345,16 +360,15 @@ impl<'a> Simulation<'a> {
     ///
     /// `before` is the frame at the clock: it is the bracket's near end and the
     /// seed `reseed` gives the junction guesses. Neither the clock nor the history
-    /// is written until the landing is solved, so each attempt starts from the
-    /// same instant by construction.
-    fn locate(
+    /// is written by this candidate, so several crossings in one step can be
+    /// compared from the same base state.
+    fn locate_candidate(
         &mut self,
         before: &Frame,
         event: Event,
         tolerance: Time,
         h_full: Time,
-        sink: &mut dyn Recorder,
-    ) -> Result<Time, SolveError> {
+    ) -> Result<(Time, Frame, Vec<History>), SolveError> {
         let t0 = self.t;
         let mut lo = Time::ZERO;
         let mut hi = h_full;
@@ -380,12 +394,7 @@ impl<'a> Simulation<'a> {
         let t = t0 + hi;
         let k = self.method.coefficients(hi.as_seconds());
         let (x, currents, next) = self.solve_step(t, k)?;
-        // The landing is the state the run continues from; this is the one step
-        // of the bisection whose end state is kept.
-        self.history = next;
-        self.t = t;
-        sink.record(Frame { t, x, currents });
-        Ok(t)
+        Ok((t, Frame { t, x, currents }, next))
     }
 
     /// A tenth of a step, and never less than the clock can hold.
