@@ -43,6 +43,10 @@ pub enum CoSimError {
     DeadlineBehind { deadline: Time, clock: Time },
     /// A scheduled edge names a pin the run does not have.
     UnknownPin { edge: usize, pin: usize, pins: usize },
+    /// A runtime-scheduled edge names a pin the run does not have.
+    UnknownScheduledPin { pin: usize, pins: usize },
+    /// A runtime-scheduled edge lies before the coupled clock.
+    PastEdge { at: Time, clock: Time },
     /// A watch names a net the circuit does not have.
     UnknownWatch { watch: usize, node: usize, nodes: usize },
     /// A watch has a level or tolerance the run cannot aim at.
@@ -65,6 +69,16 @@ impl std::fmt::Display for CoSimError {
             CoSimError::UnknownPin { edge, pin, pins } => write!(
                 f,
                 "scheduled edge {edge} names pin {pin}, but the run has {pins} pins"
+            ),
+            CoSimError::UnknownScheduledPin { pin, pins } => write!(
+                f,
+                "scheduled edge names pin {pin}, but the run has {pins} pins"
+            ),
+            CoSimError::PastEdge { at, clock } => write!(
+                f,
+                "scheduled edge at {} ns is before the coupled clock {} ns",
+                at.as_nanos(),
+                clock.as_nanos()
             ),
             CoSimError::UnknownWatch { watch, node, nodes } => write!(
                 f,

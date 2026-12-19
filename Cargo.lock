@@ -3184,6 +3184,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "symbiot-board"
+version = "0.1.0"
+dependencies = [
+ "symbiot-avr",
+ "symbiot-core",
+ "symbiot-solver",
+]
+
+[[package]]
 name = "symbiot-core"
 version = "0.1.0"
 dependencies = [

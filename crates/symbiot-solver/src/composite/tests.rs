@@ -515,3 +515,147 @@ fn construction_refuses_an_unaimable_watch() {
         assert_eq!(error, CoSimError::InvalidWatch { watch: 0 });
     }
 }
+
+#[test]
+fn a_scheduled_runtime_edge_joins_the_queue_in_time_order() {
+    let (netlist, pin) = divider(PinDrive::Low);
+    let method = BackwardEuler;
+    let mut setup = composite_setup(vec![pin]);
+    setup.dt_max = Time::from_nanos(1000);
+    setup.edges = vec![
+        PinEdge {
+            pin: 0,
+            at: Time::from_nanos(2000),
+            drive: PinDrive::High,
+        },
+        PinEdge {
+            pin: 0,
+            at: Time::from_nanos(2000),
+            drive: PinDrive::Low,
+        },
+    ];
+    let mut run = open_run(&netlist, setup, &method);
+    run.run_to(Time::from_nanos(500)).unwrap();
+
+    run.schedule_edge(PinEdge {
+        pin: 0,
+        at: Time::from_nanos(1500),
+        drive: PinDrive::High,
+    })
+    .unwrap();
+    run.schedule_edge(PinEdge {
+        pin: 0,
+        at: Time::from_nanos(2000),
+        drive: PinDrive::Input,
+    })
+    .unwrap();
+    run.run_to(Time::from_nanos(2500)).unwrap();
+
+    let order: Vec<(u64, PinDrive)> = run
+        .pin_changes()
+        .iter()
+        .map(|change| (change.t.as_nanos(), change.drive))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            (1500, PinDrive::High),
+            (2000, PinDrive::High),
+            (2000, PinDrive::Low),
+            (2000, PinDrive::Input),
+        ]
+    );
+    let before_tie = run
+        .frames()
+        .iter()
+        .find(|frame| frame.t == Time::from_nanos(2000))
+        .expect("the step was cut at the runtime edge");
+    assert!(before_tie.x[1] > 4.8, "the runtime edge did not drive the pin");
+    assert!(run.frames().last().unwrap().x[1].abs() < 1e-12);
+}
+
+#[test]
+fn a_runtime_edge_at_the_current_clock_applies_immediately() {
+    let (netlist, pin) = divider(PinDrive::Low);
+    let method = BackwardEuler;
+    let mut run = open_run(&netlist, composite_setup(vec![pin]), &method);
+    run.run_to(Time::from_nanos(1000)).unwrap();
+    assert!(run.pin_changes().is_empty());
+
+    run.schedule_edge(PinEdge {
+        pin: 0,
+        at: Time::from_nanos(1000),
+        drive: PinDrive::High,
+    })
+    .unwrap();
+
+    assert_eq!(
+        run.pin_changes(),
+        &[PinChangeRecord {
+            t: Time::from_nanos(1000),
+            pin: 0,
+            drive: PinDrive::High,
+        }]
+    );
+    run.run_to(Time::from_nanos(1500)).unwrap();
+    assert!(run.frames().last().unwrap().x[1] > 4.8);
+}
+
+#[test]
+fn a_runtime_edge_before_start_waits_for_frame_zero() {
+    let (netlist, pin) = divider(PinDrive::Low);
+    let method = BackwardEuler;
+    let mut run = open_run(&netlist, composite_setup(vec![pin]), &method);
+
+    run.schedule_edge(PinEdge {
+        pin: 0,
+        at: Time::ZERO,
+        drive: PinDrive::High,
+    })
+    .unwrap();
+    assert!(run.pin_changes().is_empty());
+
+    run.advance_to(Time::ZERO).unwrap();
+    assert_eq!(run.pin_changes().len(), 1);
+    assert_eq!(run.pin_changes()[0].t, Time::ZERO);
+    run.run_to(Time::from_nanos(1000)).unwrap();
+    assert!(run.frames().last().unwrap().x[1] > 4.8);
+}
+
+#[test]
+fn scheduling_refuses_an_unknown_pin_or_a_past_edge() {
+    let (netlist, pin) = divider(PinDrive::Low);
+    let method = BackwardEuler;
+    let mut run = open_run(&netlist, composite_setup(vec![pin]), &method);
+    run.run_to(Time::from_nanos(1000)).unwrap();
+
+    let unknown = run
+        .schedule_edge(PinEdge {
+            pin: 2,
+            at: Time::from_nanos(1500),
+            drive: PinDrive::High,
+        })
+        .unwrap_err();
+    assert_eq!(
+        unknown,
+        CoSimError::UnknownScheduledPin { pin: 2, pins: 1 }
+    );
+    assert!(unknown.to_string().contains("pin 2"));
+
+    let past = run
+        .schedule_edge(PinEdge {
+            pin: 0,
+            at: Time::from_nanos(500),
+            drive: PinDrive::High,
+        })
+        .unwrap_err();
+    assert_eq!(
+        past,
+        CoSimError::PastEdge {
+            at: Time::from_nanos(500),
+            clock: Time::from_nanos(1000),
+        }
+    );
+    run.run_to(Time::from_nanos(2000)).unwrap();
+    assert!(run.pin_changes().is_empty());
+}

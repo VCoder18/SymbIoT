@@ -4,6 +4,7 @@ members = [
     "crates/symbiot-core",
     "crates/symbiot-solver",
     "crates/symbiot-avr",
+    "crates/symbiot-board",
     "apps/symbiot-tauri/src-tauri",
 ]
 

@@ -213,11 +213,23 @@ impl Cpu {
         let target = start.saturating_add(budget);
         while self.cycles < target && !self.is_idle() {
             self.step();
+            self.flush_pending();
         }
         PinEvents {
             cycles: self.cycles - start,
             events: std::mem::take(&mut self.events),
         }
+    }
+
+    /// Stamps every queued pin change with the current cycle count and moves
+    /// it into the event list.
+    pub(crate) fn flush_pending(&mut self) {
+        let at = self.cycles;
+        for i in 0..self.pending.len() {
+            let (pin, state) = self.pending[i];
+            self.events.push(PinEvent { pin, state, at });
+        }
+        self.pending.clear();
     }
 
     /// How the pin is currently driven.

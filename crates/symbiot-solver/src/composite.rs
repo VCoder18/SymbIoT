@@ -141,6 +141,42 @@ impl<'a> Composite<'a> {
         self.steps
     }
 
+    /// Schedules one more pin edge while the run is open.
+    ///
+    /// Future edges join the queue ordered by `(at, pin)`, after any edge
+    /// already queued at the same instant and pin. An edge at the current
+    /// clock applies immediately once the run has started; before frame 0 it
+    /// waits for `start` like a setup edge.
+    pub fn schedule_edge(&mut self, edge: PinEdge) -> Result<(), CoSimError> {
+        if edge.pin >= self.pins.len() {
+            return Err(CoSimError::UnknownScheduledPin {
+                pin: edge.pin,
+                pins: self.pins.len(),
+            });
+        }
+        let clock = self.sim.time();
+        if edge.at < clock {
+            return Err(CoSimError::PastEdge {
+                at: edge.at,
+                clock,
+            });
+        }
+        let mut index = self.next_edge;
+        while index < self.edges.len()
+            && (self.edges[index].at, self.edges[index].pin) <= (edge.at, edge.pin)
+        {
+            index += 1;
+        }
+        self.edges.insert(index, edge);
+        if edge.at == clock && !self.frames.is_empty() {
+            let changed = self.apply_due_edges()?;
+            if changed && !self.rules.is_empty() {
+                settle_validated(&self.rules, &mut self.pins, &mut self.sim)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Runs until `deadline`, processing every threshold stop on the way.
     pub fn run_to(&mut self, deadline: Time) -> Result<(), CoSimError> {
         loop {

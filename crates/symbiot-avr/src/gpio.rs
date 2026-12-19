@@ -1,11 +1,14 @@
 use crate::cpu::{Cpu, Pin, PinState, Port};
 
 /// Per-port state that is not in the data-space image: the external input
-/// levels and the last state reported for each pin.
+/// levels, the last state reported for each pin, and the timer compare-output
+/// overrides that take priority over `PORTx`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PortState {
     pub input: u8,
     pub state: [PinState; 8],
+    pub override_mask: u8,
+    pub override_value: u8,
 }
 
 impl PortState {
@@ -13,6 +16,8 @@ impl PortState {
         Self {
             input: 0,
             state: [PinState::Input; 8],
+            override_mask: 0,
+            override_value: 0,
         }
     }
 }
@@ -90,7 +95,10 @@ impl Cpu {
         let ddr = self.data[ddr_addr as usize];
         let port_value = self.data[port_addr as usize];
         let input = self.ports[i].input;
-        let new_pin = (input & !ddr) | (port_value & ddr);
+        let override_mask = self.ports[i].override_mask;
+        let override_value = self.ports[i].override_value;
+        let output = (port_value & !override_mask) | (override_value & override_mask);
+        let new_pin = (input & !ddr) | (output & ddr);
         if let Some(slot) = self.data.get_mut(pin_addr as usize) {
             *slot = new_pin;
         }
@@ -98,7 +106,7 @@ impl Cpu {
         for bit in 0..8u8 {
             let mask = 1u8 << bit;
             let state = if ddr & mask != 0 {
-                if port_value & mask != 0 {
+                if output & mask != 0 {
                     PinState::High
                 } else {
                     PinState::Low

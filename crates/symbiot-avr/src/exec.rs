@@ -1,4 +1,4 @@
-use crate::cpu::{Cpu, PinEvent, EIND, RAMPZ, SREG};
+use crate::cpu::{Cpu, EIND, RAMPZ, SREG};
 
 fn is_two_word(op: u16) -> bool {
     op & 0xfe0f == 0x9000 /* LDS */
@@ -1241,13 +1241,6 @@ impl Cpu {
         let len = self.flash.len() as u32;
         self.pc = if next < len { next } else { next % len };
         self.cycles += 1;
-
-        let at = self.cycles;
-        for i in 0..self.pending.len() {
-            let (pin, state) = self.pending[i];
-            self.events.push(PinEvent { pin, state, at });
-        }
-        self.pending.clear();
     }
 
     fn set_zns(&mut self, res: u8) {
