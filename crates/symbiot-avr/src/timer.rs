@@ -410,6 +410,13 @@ impl Cpu {
         if matches!(self.sleep_mode(), 0 | 6 | 7) {
             self.advance_timers(cycles);
         }
+        // Only idle mode keeps the I/O clock the USART runs on. Other modes
+        // stop its clock, so in-flight frame deadlines pause for those cycles.
+        if self.sleep_mode() == 0 {
+            self.advance_usart_to(self.cycles);
+        } else {
+            self.pause_usart(cycles);
+        }
     }
 
     /// One prescaled tick: compare against the current count, advance it, then
@@ -761,10 +768,10 @@ impl Cpu {
         self.data[spec.tifr as usize] |= mask;
     }
 
-    /// The highest-priority pending timer interrupt, or `None`. The lowest
-    /// vector number wins, as the datasheet orders the vectors.
+    /// The highest-priority pending interrupt, or `None`. The lowest vector
+    /// number wins, as the datasheet orders the vectors.
     pub(crate) fn pending_interrupt(&self) -> Option<u16> {
-        let mut pending: Option<u16> = None;
+        let mut pending: Option<u16> = self.usart_pending_interrupt();
         for spec in &TIMERS {
             let flags = self.data[spec.tifr as usize];
             let enables = self.data[spec.timsk as usize];
@@ -800,19 +807,20 @@ impl Cpu {
                 }
             }
         }
+        self.usart_acknowledge_interrupt(vector);
     }
 
-    /// Whether any enabled timer could wake a sleeping core: its clock must
-    /// keep running in the selected sleep mode and its mask byte be non-zero.
+    /// Whether any enabled source could wake a sleeping core: a timer needs
+    /// its clock kept running by the sleep mode, and the USART only runs in
+    /// idle mode.
     pub(crate) fn any_interrupt_enabled(&self) -> bool {
-        if !matches!(self.sleep_mode(), 0 | 6 | 7) {
-            return false;
-        }
-        TIMERS.iter().any(|spec| {
-            let cs = self.data[spec.tccr_b as usize] & 0x07;
-            let clocked = (spec.prescale)(cs) != 0 || (spec.external.is_some() && cs >= 6);
-            clocked && self.data[spec.timsk as usize] != 0
-        })
+        let timer_can_wake = matches!(self.sleep_mode(), 0 | 6 | 7)
+            && TIMERS.iter().any(|spec| {
+                let cs = self.data[spec.tccr_b as usize] & 0x07;
+                let clocked = (spec.prescale)(cs) != 0 || (spec.external.is_some() && cs >= 6);
+                clocked && self.data[spec.timsk as usize] != 0
+            });
+        timer_can_wake || self.usart_can_wake()
     }
 
     /// Stores a timer register write. Flag bytes clear on a one; FOC bits are

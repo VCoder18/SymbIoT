@@ -3,6 +3,7 @@ use std::fmt;
 use crate::gpio::PortState;
 use crate::hex::{self, HexError};
 use crate::timer::Timers;
+use crate::usart::{Usart, UDR0};
 
 pub(crate) const SP: usize = 93;
 pub(crate) const SREG: usize = 95;
@@ -120,6 +121,7 @@ pub struct Cpu {
     pub(crate) events: Vec<PinEvent>,
     pub(crate) wdr: bool,
     pub(crate) timers: Timers,
+    pub(crate) usart: Usart,
     pub(crate) sleeping: bool,
     pub(crate) interrupt_delay: bool,
 }
@@ -157,6 +159,7 @@ impl Cpu {
             events: Vec::new(),
             wdr: false,
             timers: Timers::new(),
+            usart: Usart::new(),
             sleeping: false,
             interrupt_delay: false,
         };
@@ -191,6 +194,7 @@ impl Cpu {
         self.events.clear();
         self.wdr = false;
         self.timers.reset();
+        self.usart.reset(self.cycles, &mut self.data);
         self.sleeping = false;
         self.interrupt_delay = false;
         // Pin states follow the registers; external input levels belong to the
@@ -320,8 +324,13 @@ impl Cpu {
         self.set_data16(SP as u16, value);
     }
 
-    /// A direct data-space read with no I/O hooks: `cpu.data[addr]`.
-    pub(crate) fn read_data(&self, addr: u16) -> u8 {
+    /// A data-space read: plain memory reads return the storage byte; a UDR0
+    /// read runs the receiver hook and pops the oldest buffered frame.
+    pub(crate) fn read_data(&mut self, addr: u16) -> u8 {
+        if addr == UDR0 {
+            let value = self.usart.read_udr(self.cycles, &mut self.data);
+            return value;
+        }
         self.data.get(addr as usize).copied().unwrap_or(0)
     }
 

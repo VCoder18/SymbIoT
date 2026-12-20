@@ -11,7 +11,9 @@ mod exec;
 mod gpio;
 mod hex;
 mod timer;
+mod usart;
 
 pub use assembler::{assemble, AsmError, Assembly};
 pub use cpu::{Cpu, LoadError, Pin, PinEvent, PinEvents, PinState, Port};
 pub use hex::{looks_like_hex, parse_hex, HexError, MAX_IMAGE};
+pub use usart::{SerialByte, SerialFrame};

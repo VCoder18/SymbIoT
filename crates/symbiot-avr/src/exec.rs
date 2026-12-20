@@ -31,6 +31,7 @@ impl Cpu {
         // pending interrupt.
         self.interrupt_delay = !was_enabled && self.interrupts_enabled();
         self.advance_timers(delta);
+        self.advance_usart_to(self.cycles);
     }
 
     /// Retires one idle core cycle while asleep. While an enabled interrupt
@@ -61,6 +62,7 @@ impl Cpu {
         self.take_interrupt(vector);
         self.acknowledge_interrupt(vector);
         self.advance_timers(4);
+        self.advance_usart_to(self.cycles);
     }
 
     /// Pushes the return address, clears `I`, wakes the core and jumps to the
