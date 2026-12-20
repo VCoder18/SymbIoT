@@ -238,16 +238,21 @@ impl Cpu {
     }
 
     /// Sets the level an external circuit puts on an input pin. Ignored for
-    /// output pins, which the port drives itself.
+    /// output pins, which the port drives itself. An edge on a pin a timer
+    /// watches ticks its external clock or captures the counter.
     pub fn set_pin(&mut self, pin: Pin, high: bool) {
         let i = pin.port.index();
         let mask = 1u8 << pin.bit;
+        let was = self.ports[i].input & mask != 0;
         if high {
             self.ports[i].input |= mask;
         } else {
             self.ports[i].input &= !mask;
         }
         self.refresh_port(i);
+        if was != high {
+            self.timer_pin_edge(pin, high);
+        }
     }
 
     /// True once an instruction has executed `WDR` since the last check.

@@ -1,52 +1,222 @@
-//! Timer/counters 0, 1 and 2: normal counting, interrupt flags, and the 8-bit
-//! fast-PWM compare outputs that `analogWrite` drives.
+//! Timer/counters 0, 1 and 2: every waveform generation mode, compare
+//! outputs, input capture and external clock inputs.
 //!
-//! Each timer counts prescaled CPU cycles from `TCNTn`, raises `OCFnA`/`OCFnB`
-//! when the count matches the compare register, and raises `TOVn` on wrap.
-//! Compare flags are raised before the count advances, and a flag whose enable
-//! bit in `TIMSKn` is set is a pending interrupt, resolved to the lowest vector.
-//! In fast PWM 8-bit mode a compare channel with a non-inverting or inverting
-//! COM setting overrides its output pin while the timer runs. Other waveform
-//! generation modes, input capture and external clock inputs are not modelled.
+//! Each timer counts prescaled CPU cycles (or edges on its external clock pin)
+//! from `TCNTn`, raises `OCFnA`/`OCFnB` when the count matches a compare
+//! register, and raises `TOVn` at the point the datasheet names for its mode:
+//! MAX for normal and CTC, TOP for fast PWM, BOTTOM for the phase-correct
+//! modes. Compare flags are raised before the count advances, so a zero OCR
+//! matches on the first tick, exactly as the hardware does.
+//!
+//! The waveform mode comes from the datasheet's WGM tables, one table for the
+//! 8-bit timers and one for Timer1, stored as data. OCR writes are double
+//! buffered at TOP or BOTTOM when the mode says so; a write before the timer
+//! starts is active at once. Compare outputs override `PORTx` while their COM
+//! bits select a waveform, and FOC strobes change them in non-PWM modes.
+//! Timer1 captures `TCNT1` into `ICR1` on the ICP1 edge selected by ICES1, and
+//! Timer0/Timer1 can count edges on T0/T1 instead of the CPU clock.
 
-use crate::cpu::{Cpu, Port};
+use crate::cpu::{Cpu, Pin, PinState, Port};
 
-/// One timer/counter's fixed ATmega328P register map, interrupt vectors and
-/// compare-output pins.
+/// How a timer's counter moves through one period.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waveform {
+    Normal,
+    /// Reserved WGM rows: counts like normal mode, but the compare output
+    /// unit does nothing.
+    Reserved,
+    Ctc,
+    FastPwm,
+    PhaseCorrect,
+    PhaseFrequencyCorrect,
+}
+
+/// Where a mode's TOP comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Top {
+    /// The timer's full range: `0xff` or `0xffff`.
+    Max,
+    /// A fixed number of bits, as modes 1-3 and 5-7 of Timer1 select.
+    Fixed(u16),
+    Ocra,
+    Icr,
+}
+
+/// When a write to OCRnx reaches the compare unit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Latch {
+    Immediate,
+    AtTop,
+    AtBottom,
+}
+
+/// One row of a WGM table.
+#[derive(Clone, Copy)]
+struct Wgm {
+    waveform: Waveform,
+    top: Top,
+    latch: Latch,
+    /// Whether COM=1 toggles the output in this PWM mode instead of being
+    /// reserved. Non-PWM modes always toggle; this flag only matters in PWM.
+    toggle: bool,
+}
+
+const fn wgm(waveform: Waveform, top: Top, latch: Latch, toggle: bool) -> Wgm {
+    Wgm {
+        waveform,
+        top,
+        latch,
+        toggle,
+    }
+}
+
+/// Table 15-5 (8-bit timers). Modes 4 and 6 are reserved: they count like
+/// normal mode but the compare output unit stays disconnected.
+const WGM8: [Wgm; 8] = [
+    wgm(Waveform::Normal, Top::Max, Latch::Immediate, false),
+    wgm(Waveform::PhaseCorrect, Top::Max, Latch::AtTop, false),
+    wgm(Waveform::Ctc, Top::Ocra, Latch::Immediate, false),
+    wgm(Waveform::FastPwm, Top::Max, Latch::AtBottom, false),
+    wgm(Waveform::Reserved, Top::Max, Latch::Immediate, false),
+    wgm(Waveform::PhaseCorrect, Top::Ocra, Latch::AtTop, true),
+    wgm(Waveform::Reserved, Top::Max, Latch::Immediate, false),
+    wgm(Waveform::FastPwm, Top::Ocra, Latch::AtBottom, true),
+];
+
+/// Table 16-4 (Timer1). Mode 13 is reserved and counts like normal mode.
+const WGM16: [Wgm; 16] = [
+    wgm(Waveform::Normal, Top::Max, Latch::Immediate, false),
+    wgm(Waveform::PhaseCorrect, Top::Fixed(0x00ff), Latch::AtTop, false),
+    wgm(Waveform::PhaseCorrect, Top::Fixed(0x01ff), Latch::AtTop, false),
+    wgm(Waveform::PhaseCorrect, Top::Fixed(0x03ff), Latch::AtTop, false),
+    wgm(Waveform::Ctc, Top::Ocra, Latch::Immediate, false),
+    wgm(Waveform::FastPwm, Top::Fixed(0x00ff), Latch::AtBottom, false),
+    wgm(Waveform::FastPwm, Top::Fixed(0x01ff), Latch::AtBottom, false),
+    wgm(Waveform::FastPwm, Top::Fixed(0x03ff), Latch::AtBottom, false),
+    wgm(
+        Waveform::PhaseFrequencyCorrect,
+        Top::Icr,
+        Latch::AtBottom,
+        false,
+    ),
+    wgm(
+        Waveform::PhaseFrequencyCorrect,
+        Top::Ocra,
+        Latch::AtBottom,
+        true,
+    ),
+    wgm(Waveform::PhaseCorrect, Top::Icr, Latch::AtTop, false),
+    wgm(Waveform::PhaseCorrect, Top::Ocra, Latch::AtTop, true),
+    wgm(Waveform::Ctc, Top::Icr, Latch::Immediate, false),
+    wgm(Waveform::Reserved, Top::Max, Latch::Immediate, false),
+    wgm(Waveform::FastPwm, Top::Icr, Latch::AtBottom, true),
+    wgm(Waveform::FastPwm, Top::Ocra, Latch::AtBottom, true),
+];
+
+/// One timer/counter's fixed ATmega328P register map, interrupt vectors,
+/// compare-output pins and optional capture and external-clock pins.
 struct TimerSpec {
     sixteen: bool,
     prescale: fn(u8) -> u32,
     tccr_a: u16,
-    tccrb: u16,
+    tccr_b: u16,
+    /// `TCCRnC`, where the 16-bit timer keeps its FOC strobes.
+    tccr_c: Option<u16>,
     tcnt: u16,
     ocra: u16,
     ocrb: u16,
+    icr: Option<u16>,
     tifr: u16,
     timsk: u16,
     compa: u16,
     compb: u16,
     ovf: u16,
+    capture: Option<Capture>,
+    /// The external clock pin of Timer0/Timer1, as `(port, bit)`.
+    external: Option<(Port, u8)>,
     outputs: [(Port, u8); 2],
 }
 
+/// Timer1's input capture unit: the flag and enable bits and its vector.
+struct Capture {
+    flag: u8,
+    enable: u8,
+    vector: u16,
+}
+
 impl TimerSpec {
+    fn max(&self) -> u16 {
+        if self.sixteen {
+            0xffff
+        } else {
+            0x00ff
+        }
+    }
+
     fn sources(&self) -> [(u8, u16); 3] {
         [(OCFA, self.compa), (OCFB, self.compb), (TOV, self.ovf)]
     }
 
-    /// Whether `addr` is a register write that can change a compare output.
+    /// The WGM index selected by `TCCRnA[1:0]` and `TCCRnB[4:3]` (or bit 3).
+    fn wgm(&self, data: &[u8]) -> Wgm {
+        let a = data[self.tccr_a as usize];
+        let b = data[self.tccr_b as usize];
+        if self.sixteen {
+            WGM16[((a & 0x03) | ((b >> 1) & 0x0c)) as usize]
+        } else {
+            WGM8[((a & 0x03) | ((b >> 1) & 0x04)) as usize]
+        }
+    }
+
+    /// The active TOP for this mode. OCR and ICR are read from the state and
+    /// data image because both can change while the timer runs.
+    fn top(&self, data: &[u8], mode: Wgm, active: &[u16; 2]) -> u16 {
+        match mode.top {
+            Top::Max => self.max(),
+            Top::Fixed(value) => value,
+            Top::Ocra => active[0],
+            Top::Icr => self.icr.map_or(0, |addr| data16(data, addr)),
+        }
+    }
+
+    /// The bits of OCRnx and TCNT that participate in a compare. Modes with a
+    /// fixed TOP narrower than the timer ignore the unused high bits.
+    fn compare_mask(&self, mode: Wgm) -> u16 {
+        match mode.top {
+            Top::Fixed(value) => value,
+            _ => self.max(),
+        }
+    }
+
+    fn com(&self, data: &[u8], channel: usize) -> u8 {
+        let shift = 6 - 2 * channel as u8;
+        (data[self.tccr_a as usize] >> shift) & 0x03
+    }
+
+    fn ocr_addr(&self, channel: usize) -> u16 {
+        if channel == 0 {
+            self.ocra
+        } else {
+            self.ocrb
+        }
+    }
+
+    /// Whether `addr` is a register write this timer owns.
     fn owns(&self, addr: u16) -> bool {
         let two_byte = |base: u16| addr == base || (self.sixteen && addr == base + 1);
         addr == self.tccr_a
-            || addr == self.tccrb
+            || addr == self.tccr_b
+            || Some(addr) == self.tccr_c
             || two_byte(self.tcnt)
             || two_byte(self.ocra)
             || two_byte(self.ocrb)
+            || self.icr.is_some_and(two_byte)
     }
 }
 
 /// Timer0 and Timer1 share the ATmega328P prescaler table; `6` and `7` select
-/// external clock pins, which have no clock source here, so they stop the timer.
+/// external clock pins, which are ticked from `timer_pin_edge`, not from CPU
+/// cycles.
 fn prescale_timer01(cs: u8) -> u32 {
     match cs & 0x07 {
         1 => 1,
@@ -77,45 +247,61 @@ const TIMERS: [TimerSpec; 3] = [
         sixteen: false,
         prescale: prescale_timer01,
         tccr_a: 0x44,
-        tccrb: 0x45,
+        tccr_b: 0x45,
+        tccr_c: None,
         tcnt: 0x46,
         ocra: 0x47,
         ocrb: 0x48,
+        icr: None,
         tifr: 0x35,
         timsk: 0x6e,
         compa: 14,
         compb: 15,
         ovf: 16,
+        capture: None,
+        external: Some((Port::D, 4)),
         outputs: [(Port::D, 6), (Port::D, 5)],
     },
     TimerSpec {
         sixteen: true,
         prescale: prescale_timer01,
         tccr_a: 0x80,
-        tccrb: 0x81,
+        tccr_b: 0x81,
+        tccr_c: Some(0x82),
         tcnt: 0x84,
         ocra: 0x88,
         ocrb: 0x8a,
+        icr: Some(0x86),
         tifr: 0x36,
         timsk: 0x6f,
         compa: 11,
         compb: 12,
         ovf: 13,
+        capture: Some(Capture {
+            flag: ICF,
+            enable: ICIE,
+            vector: 10,
+        }),
+        external: Some((Port::D, 5)),
         outputs: [(Port::B, 1), (Port::B, 2)],
     },
     TimerSpec {
         sixteen: false,
         prescale: prescale_timer2,
         tccr_a: 0xb0,
-        tccrb: 0xb1,
+        tccr_b: 0xb1,
+        tccr_c: None,
         tcnt: 0xb2,
         ocra: 0xb3,
         ocrb: 0xb4,
+        icr: None,
         tifr: 0x37,
         timsk: 0x70,
         compa: 7,
         compb: 8,
         ovf: 9,
+        capture: None,
+        external: None,
         outputs: [(Port::B, 3), (Port::D, 3)],
     },
 ];
@@ -123,21 +309,73 @@ const TIMERS: [TimerSpec; 3] = [
 const TOV: u8 = 0x01;
 const OCFA: u8 = 0x02;
 const OCFB: u8 = 0x04;
+const ICF: u8 = 0x20;
+const ICIE: u8 = 0x20;
+
+/// One compare channel's waveform latch: the level it drives and whether it
+/// currently overrides the port.
+#[derive(Clone, Copy)]
+struct Channel {
+    level: bool,
+    connected: bool,
+}
+
+impl Channel {
+    fn new() -> Self {
+        Self {
+            level: false,
+            connected: false,
+        }
+    }
+}
 
 /// State that is not in the data-space image: the fractional prescaler
-/// accumulators.
+/// accumulator, the counting direction, the active and buffered OCR values,
+/// and the compare output latches.
+#[derive(Clone, Copy)]
+struct TimerState {
+    accumulator: u64,
+    started: bool,
+    up: bool,
+    active_ocr: [u16; 2],
+    next_ocr: [u16; 2],
+    channels: [Channel; 2],
+}
+
+impl TimerState {
+    fn new() -> Self {
+        Self {
+            accumulator: 0,
+            started: false,
+            up: true,
+            active_ocr: [0; 2],
+            next_ocr: [0; 2],
+            channels: [Channel::new(); 2],
+        }
+    }
+}
+
+/// The three timers' non-register state.
 pub(crate) struct Timers {
-    accumulator: [u64; 3],
+    state: [TimerState; 3],
 }
 
 impl Timers {
     pub(crate) fn new() -> Self {
-        Self { accumulator: [0; 3] }
+        Self {
+            state: [TimerState::new(); 3],
+        }
     }
 
     pub(crate) fn reset(&mut self) {
-        self.accumulator = [0; 3];
+        self.state = [TimerState::new(); 3];
     }
+}
+
+fn data16(data: &[u8], addr: u16) -> u16 {
+    let low = data.get(addr as usize).copied().unwrap_or(0);
+    let high = data.get(addr as usize + 1).copied().unwrap_or(0);
+    u16::from_le_bytes([low, high])
 }
 
 impl Cpu {
@@ -147,18 +385,21 @@ impl Cpu {
             return;
         }
         for (index, spec) in TIMERS.iter().enumerate() {
-            let cs = self.data[spec.tccrb as usize] & 0x07;
+            let cs = self.data[spec.tccr_b as usize] & 0x07;
             let divisor = u64::from((spec.prescale)(cs));
             if divisor == 0 {
-                // A stopped timer keeps its fractional accumulator.
+                // A stopped timer keeps its fractional accumulator; an
+                // external-clock timer is ticked by its pin instead.
                 continue;
             }
-            let total = self.timers.accumulator[index] + cycles;
+            let total = self.timers.state[index].accumulator + cycles;
             let ticks = total / divisor;
-            self.timers.accumulator[index] = total % divisor;
+            self.timers.state[index].accumulator = total % divisor;
+            let mut state = self.timers.state[index];
             for _ in 0..ticks {
-                self.tick_timer(spec);
+                self.tick_timer(spec, &mut state);
             }
+            self.timers.state[index] = state;
         }
     }
 
@@ -171,82 +412,309 @@ impl Cpu {
         }
     }
 
-    /// One prescaled tick: compare against the current count, then advance it.
-    fn tick_timer(&mut self, spec: &TimerSpec) {
-        let narrow = spec.sixteen && self.fast_pwm_8(spec);
-        let maximum = if spec.sixteen && !narrow { 0xffff } else { 0xff };
+    /// One prescaled tick: compare against the current count, advance it, then
+    /// apply the boundary events the mode defines.
+    fn tick_timer(&mut self, spec: &TimerSpec, state: &mut TimerState) {
+        let mode = spec.wgm(&self.data);
+        let mask = spec.compare_mask(mode);
+        if !state.started {
+            // Configuration written while the timer was stopped is active at
+            // once, not at the first TOP or BOTTOM.
+            state.active_ocr = [
+                self.timer_reg(&spec.ocr_addr(0), spec.sixteen) & mask,
+                self.timer_reg(&spec.ocr_addr(1), spec.sixteen) & mask,
+            ];
+            state.next_ocr = state.active_ocr;
+            state.started = true;
+        }
+        self.sync_outputs(spec, state, false);
+        let top = spec.top(&self.data, mode, &state.active_ocr);
         let count = self.timer_reg(&spec.tcnt, spec.sixteen);
-        if count == self.compare_reg(spec, &spec.ocra, narrow) {
-            self.raise_flag(spec, OCFA);
+        let phase = matches!(
+            mode.waveform,
+            Waveform::PhaseCorrect | Waveform::PhaseFrequencyCorrect
+        );
+        if !(phase && top == 0 && count == 0) {
+            self.compare_tick(spec, state, mode, count, top, mask);
         }
-        if count == self.compare_reg(spec, &spec.ocrb, narrow) {
-            self.raise_flag(spec, OCFB);
-        }
-        if count >= maximum {
-            self.set_timer_reg(&spec.tcnt, spec.sixteen, 0);
-            self.raise_flag(spec, TOV);
-        } else {
-            self.set_timer_reg(&spec.tcnt, spec.sixteen, count + 1);
-        }
-        self.sync_outputs(spec);
+        let boundary = self.advance_count(spec, state, mode, count, top);
+        self.boundary_tick(spec, state, mode, boundary);
     }
 
-    /// `WGM` for the 16-bit timers: `TCCRnA[1:0]` plus `TCCRnB[4:3]`.
-    fn wgm16(&self, spec: &TimerSpec) -> u8 {
-        let a = self.data[spec.tccr_a as usize];
-        let b = self.data[spec.tccrb as usize];
-        (a & 0x03) | ((b >> 1) & 0x0c)
-    }
-
-    /// True when the timer is in the 8-bit fast PWM mode `analogWrite` selects:
-    /// mode 3 on Timer0/2 (`Standard8`), mode 5 on Timer1 (`Long16`).
-    fn fast_pwm_8(&self, spec: &TimerSpec) -> bool {
-        if spec.sixteen {
-            self.wgm16(spec) == 5
-        } else {
-            let a = self.data[spec.tccr_a as usize];
-            let b = self.data[spec.tccrb as usize];
-            (a & 0x03) == 3 && (b & 0x08) == 0
+    /// Raises each channel's compare flag and moves its output latch at a
+    /// compare match. The match is tested against the count before it advances.
+    fn compare_tick(
+        &mut self,
+        spec: &TimerSpec,
+        state: &mut TimerState,
+        mode: Wgm,
+        count: u16,
+        top: u16,
+        mask: u16,
+    ) {
+        for channel in 0..2 {
+            let ocr = state.active_ocr[channel] & mask;
+            if count != ocr {
+                continue;
+            }
+            self.raise_flag(spec, if channel == 0 { OCFA } else { OCFB });
+            if matches!(mode.waveform, Waveform::Reserved) {
+                continue;
+            }
+            let com = spec.com(&self.data, channel);
+            let slot = &mut state.channels[channel];
+            if !slot.connected || com == 0 {
+                continue;
+            }
+            // Toggle-on-compare in PWM modes exists only on channel A.
+            let toggle = mode.toggle && channel == 0;
+            let level = match mode.waveform {
+                Waveform::Reserved => continue,
+                Waveform::Normal | Waveform::Ctc => match com {
+                    1 => !slot.level,
+                    2 => false,
+                    _ => true,
+                },
+                Waveform::FastPwm => match com {
+                    1 if toggle => !slot.level,
+                    1 => continue,
+                    2 if ocr >= top => continue,
+                    2 => false,
+                    3 if ocr >= top => continue,
+                    _ => true,
+                },
+                Waveform::PhaseCorrect | Waveform::PhaseFrequencyCorrect => match com {
+                    1 if toggle => !slot.level,
+                    1 => continue,
+                    2 if ocr == 0 => false,
+                    2 if ocr >= top => true,
+                    3 if ocr == 0 => true,
+                    3 if ocr >= top => false,
+                    2 => !state.up,
+                    _ => state.up,
+                },
+            };
+            slot.level = level;
+            self.apply_override(spec.outputs[channel], Some(level));
         }
     }
 
-    fn compare_reg(&self, spec: &TimerSpec, addr: &u16, narrow: bool) -> u16 {
-        let value = self.timer_reg(addr, spec.sixteen);
-        if narrow {
-            value & 0x00ff
-        } else {
-            value
+    /// Moves the counter one tick and reports the boundary it reached.
+    fn advance_count(
+        &mut self,
+        spec: &TimerSpec,
+        state: &mut TimerState,
+        mode: Wgm,
+        count: u16,
+        top: u16,
+    ) -> Option<Boundary> {
+        let (next, boundary) = match mode.waveform {
+            Waveform::Normal | Waveform::Reserved => {
+                if count >= spec.max() {
+                    (0, Some(Boundary::Max))
+                } else {
+                    (count + 1, None)
+                }
+            }
+            Waveform::Ctc => {
+                if count >= top {
+                    if top == spec.max() {
+                        (0, Some(Boundary::Max))
+                    } else {
+                        (0, Some(Boundary::Top))
+                    }
+                } else {
+                    (count + 1, None)
+                }
+            }
+            Waveform::FastPwm => {
+                if count >= top {
+                    (0, Some(Boundary::Top))
+                } else {
+                    (count + 1, None)
+                }
+            }
+            Waveform::PhaseCorrect | Waveform::PhaseFrequencyCorrect => {
+                if top == 0 && count == 0 {
+                    // TOP=0 holds the counter at BOTTOM; the Top boundary
+                    // still carries the AtTop latch.
+                    (0, Some(Boundary::Top))
+                } else if !state.up && count == 0 {
+                    state.up = true;
+                    (1, Some(Boundary::Bottom))
+                } else if state.up {
+                    if count > top {
+                        // A value written above TOP keeps counting up until it
+                        // wraps, as the hardware comparator does.
+                        if count >= spec.max() {
+                            (0, None)
+                        } else {
+                            (count + 1, None)
+                        }
+                    } else if count == top {
+                        state.up = false;
+                        (top - 1, Some(Boundary::Top))
+                    } else {
+                        (count + 1, None)
+                    }
+                } else {
+                    (count - 1, None)
+                }
+            }
+        };
+        self.set_timer_reg(&spec.tcnt, spec.sixteen, next);
+        boundary
+    }
+
+    /// Applies the flag and output actions that belong to a boundary.
+    fn boundary_tick(
+        &mut self,
+        spec: &TimerSpec,
+        state: &mut TimerState,
+        mode: Wgm,
+        boundary: Option<Boundary>,
+    ) {
+        match boundary {
+            Some(Boundary::Max) => self.raise_flag(spec, TOV),
+            Some(Boundary::Top) => match mode.waveform {
+                Waveform::FastPwm => {
+                    self.bottom_outputs(spec, state);
+                    self.raise_flag(spec, TOV);
+                    if mode.latch == Latch::AtBottom {
+                        state.active_ocr = state.next_ocr;
+                    }
+                }
+                Waveform::PhaseCorrect | Waveform::PhaseFrequencyCorrect
+                    if mode.latch == Latch::AtTop =>
+                {
+                    // The compare at TOP still used the old OCR; the new value
+                    // takes over once the counter leaves TOP.
+                    state.active_ocr = state.next_ocr;
+                }
+                _ => {}
+            },
+            Some(Boundary::Bottom) => {
+                self.raise_flag(spec, TOV);
+                if mode.latch == Latch::AtBottom {
+                    state.active_ocr = state.next_ocr;
+                }
+            }
+            None => {}
         }
     }
 
-    /// Recomputes both compare outputs of one timer and applies any override
-    /// changes to the ports. A channel overrides its pin only in fast PWM 8-bit
-    /// mode with COM set to non-inverting (2) or inverting (3); every other
-    /// configuration leaves the pin to `PORTx`.
-    fn sync_outputs(&mut self, spec: &TimerSpec) {
-        let tccr_a = self.data[spec.tccr_a as usize];
-        let active = self.fast_pwm_8(spec);
-        let narrow = spec.sixteen && active;
-        let raw_count = self.timer_reg(&spec.tcnt, spec.sixteen);
-        let count = if narrow { raw_count & 0x00ff } else { raw_count };
-        for (channel, &(port, bit)) in spec.outputs.iter().enumerate() {
-            let shift = 6 - 2 * channel as u8;
-            let com = (tccr_a >> shift) & 0x03;
-            let compare = if channel == 0 { &spec.ocra } else { &spec.ocrb };
-            let ocr = self.compare_reg(spec, compare, narrow);
-            let desired = if active && (com == 2 || com == 3) {
-                let high = count <= ocr;
-                Some(if com == 2 { high } else { !high })
+    /// Fast PWM's BOTTOM event: non-inverting channels set, inverting clear.
+    fn bottom_outputs(&mut self, spec: &TimerSpec, state: &mut TimerState) {
+        for channel in 0..2 {
+            let level = match spec.com(&self.data, channel) {
+                2 => true,
+                3 => false,
+                _ => continue,
+            };
+            let slot = &mut state.channels[channel];
+            if !slot.connected {
+                continue;
+            }
+            slot.level = level;
+            self.apply_override(spec.outputs[channel], Some(level));
+        }
+    }
+
+    /// Connects or releases each compare output and applies its current level.
+    /// A channel that has just been connected starts from the level the
+    /// waveform generator would already hold, so enabling PWM mid-period does
+    /// not emit a false edge. On a timer control write, a fixed-level output
+    /// re-aims at the new wave while a toggle output keeps its latch.
+    fn sync_outputs(&mut self, spec: &TimerSpec, state: &mut TimerState, refresh: bool) {
+        let mode = spec.wgm(&self.data);
+        let mask = spec.compare_mask(mode);
+        let ocr = [
+            self.ocr_now(spec, state, 0, mask),
+            self.ocr_now(spec, state, 1, mask),
+        ];
+        let top = spec.top(&self.data, mode, &ocr);
+        let count = self.timer_reg(&spec.tcnt, spec.sixteen);
+        for (channel, ocr) in ocr.iter().copied().enumerate() {
+            let com = spec.com(&self.data, channel);
+            let toggle = mode.toggle && channel == 0;
+            let allowed = com != 0
+                && match mode.waveform {
+                    Waveform::Reserved => false,
+                    Waveform::Normal | Waveform::Ctc => true,
+                    _ => com != 1 || toggle,
+                };
+            if allowed && !state.channels[channel].connected {
+                let level = self.initial_level(spec, mode, channel, count, top, ocr, state.up);
+                state.channels[channel] = Channel {
+                    level,
+                    connected: true,
+                };
+            } else if !allowed {
+                state.channels[channel].connected = false;
+            } else if refresh && com != 1 && !matches!(mode.waveform, Waveform::Normal | Waveform::Ctc) {
+                state.channels[channel].level =
+                    self.initial_level(spec, mode, channel, count, top, ocr, state.up);
+            }
+            let desired = if state.channels[channel].connected {
+                Some(state.channels[channel].level)
             } else {
                 None
             };
-            self.apply_override(port, bit, desired);
+            self.apply_override(spec.outputs[channel], desired);
+        }
+    }
+
+    /// The OCR value the compare unit is using: before the timer has run for
+    /// the first time, a register write made while stopped is already active.
+    fn ocr_now(&self, spec: &TimerSpec, state: &TimerState, channel: usize, mask: u16) -> u16 {
+        if state.started {
+            state.active_ocr[channel] & mask
+        } else {
+            self.timer_reg(&spec.ocr_addr(channel), spec.sixteen) & mask
+        }
+    }
+
+    /// The level a newly connected channel drives: the port's own bit in
+    /// non-PWM and toggle modes, and the waveform's level at the current count
+    /// for the fixed-level PWM outputs.
+    #[allow(clippy::too_many_arguments)]
+    fn initial_level(
+        &self,
+        spec: &TimerSpec,
+        mode: Wgm,
+        channel: usize,
+        count: u16,
+        top: u16,
+        ocr: u16,
+        up: bool,
+    ) -> bool {
+        let com = spec.com(&self.data, channel);
+        let (port, bit) = spec.outputs[channel];
+        let port = self.port_output(port, bit);
+        match mode.waveform {
+            Waveform::Normal | Waveform::Ctc | Waveform::Reserved => port,
+            Waveform::FastPwm => match com {
+                2 => count <= ocr,
+                3 => count > ocr,
+                _ => port,
+            },
+            Waveform::PhaseCorrect | Waveform::PhaseFrequencyCorrect => match com {
+                2 if ocr == 0 => false,
+                2 if ocr >= top => true,
+                3 if ocr == 0 => true,
+                3 if ocr >= top => false,
+                2 if up => count <= ocr,
+                2 => count < ocr,
+                3 if up => count > ocr,
+                _ => count >= ocr,
+            },
         }
     }
 
     /// Sets or clears one bit of the timer override layer on a port, emitting
     /// a pin event only when the effective state changes.
-    fn apply_override(&mut self, port: Port, bit: u8, desired: Option<bool>) {
+    fn apply_override(&mut self, output: (Port, u8), desired: Option<bool>) {
+        let (port, bit) = output;
         let index = port.index();
         let mask = 1u8 << bit;
         let state = &mut self.ports[index];
@@ -305,6 +773,13 @@ impl Cpu {
                     pending = Some(pending.map_or(vector, |current| current.min(vector)));
                 }
             }
+            if let Some(capture) = &spec.capture {
+                if flags & capture.flag != 0 && enables & capture.enable != 0 {
+                    pending = Some(pending.map_or(capture.vector, |current| {
+                        current.min(capture.vector)
+                    }));
+                }
+            }
         }
         pending
     }
@@ -318,6 +793,12 @@ impl Cpu {
                     return;
                 }
             }
+            if let Some(capture) = &spec.capture {
+                if capture.vector == vector {
+                    self.data[spec.tifr as usize] &= !capture.flag;
+                    return;
+                }
+            }
         }
     }
 
@@ -328,28 +809,170 @@ impl Cpu {
             return false;
         }
         TIMERS.iter().any(|spec| {
-            let cs = self.data[spec.tccrb as usize] & 0x07;
-            (spec.prescale)(cs) != 0 && self.data[spec.timsk as usize] != 0
+            let cs = self.data[spec.tccr_b as usize] & 0x07;
+            let clocked = (spec.prescale)(cs) != 0 || (spec.external.is_some() && cs >= 6);
+            clocked && self.data[spec.timsk as usize] != 0
         })
     }
 
-    /// Stores a timer register write. Flag bytes clear on a one; every other
-    /// timer register stores plainly and re-syncs compare outputs. Returns
-    /// false for any other address, which the caller then stores plainly.
+    /// Stores a timer register write. Flag bytes clear on a one; FOC bits are
+    /// strobes; every other timer register stores and re-syncs the outputs.
+    /// Returns false for any other address, which the caller stores plainly.
     pub(crate) fn write_timer(&mut self, addr: u16, value: u8) -> bool {
-        for spec in &TIMERS {
+        for (index, spec) in TIMERS.iter().enumerate() {
             if addr == spec.tifr {
                 self.data[addr as usize] &= !value;
                 return true;
             }
-            if spec.owns(addr) {
-                if let Some(slot) = self.data.get_mut(addr as usize) {
-                    *slot = value;
+            if Some(addr) == spec.tccr_c {
+                self.force_compare(spec, index, value);
+                return true;
+            }
+            if addr == spec.tccr_b {
+                if !spec.sixteen {
+                    self.force_compare(spec, index, value);
                 }
-                self.sync_outputs(spec);
+                self.data[addr as usize] = if spec.sixteen { value } else { value & 0x3f };
+                let mut state = self.timers.state[index];
+                self.sync_outputs(spec, &mut state, true);
+                self.timers.state[index] = state;
+                return true;
+            }
+            if addr == spec.tccr_a {
+                self.data[addr as usize] = value;
+                let mut state = self.timers.state[index];
+                self.sync_outputs(spec, &mut state, true);
+                self.timers.state[index] = state;
+                return true;
+            }
+            if spec.owns(addr) {
+                self.data[addr as usize] = value;
+                self.note_register_write(spec, index, addr);
                 return true;
             }
         }
         false
     }
+
+    /// Updates the state that mirrors a timer register write: the direction
+    /// and buffered OCR values for TCNT and OCR writes.
+    fn note_register_write(&mut self, spec: &TimerSpec, index: usize, addr: u16) {
+        let mut state = self.timers.state[index];
+        if addr == spec.tcnt {
+            state.up = true;
+            self.timers.state[index] = state;
+            return;
+        }
+        for channel in 0..2 {
+            let ocr = spec.ocr_addr(channel);
+            if addr != ocr && !(spec.sixteen && addr == ocr + 1) {
+                continue;
+            }
+            let mode = spec.wgm(&self.data);
+            let value = self.timer_reg(&ocr, spec.sixteen) & spec.compare_mask(mode);
+            self.set_timer_reg(&ocr, spec.sixteen, value);
+            state.next_ocr[channel] = value;
+            if mode.latch == Latch::Immediate || !state.started {
+                state.active_ocr[channel] = value;
+            }
+            self.timers.state[index] = state;
+            return;
+        }
+    }
+
+    /// Applies a FOC strobe. FOC only acts in non-PWM modes and never raises a
+    /// compare flag.
+    fn force_compare(&mut self, spec: &TimerSpec, index: usize, value: u8) {
+        let mode = spec.wgm(&self.data);
+        if !matches!(mode.waveform, Waveform::Normal | Waveform::Ctc) {
+            return;
+        }
+        let mut state = self.timers.state[index];
+        for channel in 0..2 {
+            let bit = 0x80 >> channel;
+            if value & bit == 0 {
+                continue;
+            }
+            let com = spec.com(&self.data, channel);
+            if com == 0 {
+                continue;
+            }
+            let slot = &mut state.channels[channel];
+            if !slot.connected {
+                let (port, bit) = spec.outputs[channel];
+                slot.level = self.port_output(port, bit);
+                slot.connected = true;
+            }
+            let level = match com {
+                1 => !slot.level,
+                2 => false,
+                _ => true,
+            };
+            slot.level = level;
+            self.apply_override(spec.outputs[channel], Some(level));
+        }
+        self.timers.state[index] = state;
+    }
+
+    /// One edge on a pin that a timer watches: the external clock of Timer0 or
+    /// Timer1, or Timer1's input capture.
+    pub(crate) fn timer_pin_edge(&mut self, pin: Pin, high: bool) {
+        if !matches!(self.pin_state(pin), PinState::Input | PinState::InputPullUp) {
+            return;
+        }
+        for (index, spec) in TIMERS.iter().enumerate() {
+            let Some((port, bit)) = spec.external else {
+                continue;
+            };
+            if pin != Pin::new(port, bit) {
+                continue;
+            }
+            let cs = self.data[spec.tccr_b as usize] & 0x07;
+            let tick = matches!((cs, high), (6, false) | (7, true));
+            if tick {
+                let mut state = self.timers.state[index];
+                self.tick_timer(spec, &mut state);
+                self.timers.state[index] = state;
+                self.flush_pending();
+            }
+        }
+        if pin == Pin::new(Port::B, 0) {
+            self.capture_input(high);
+        }
+    }
+
+    /// Timer1's input capture: copy TCNT1 into ICR1 on the edge ICES1 selects,
+    /// unless ICR1 is the mode's TOP. The four-cycle noise canceller is not
+    /// modelled.
+    fn capture_input(&mut self, high: bool) {
+        let spec = &TIMERS[1];
+        let Some(capture) = &spec.capture else {
+            return;
+        };
+        let mode = spec.wgm(&self.data);
+        if mode.top == Top::Icr {
+            return;
+        }
+        let rising = self.data[spec.tccr_b as usize] & 0x40 != 0;
+        if high != rising {
+            return;
+        }
+        let count = self.timer_reg(&spec.tcnt, spec.sixteen);
+        if let Some(icr) = spec.icr {
+            self.set_timer_reg(&icr, true, count);
+        }
+        self.data[spec.tifr as usize] |= capture.flag;
+    }
+}
+
+/// The boundary one tick reached, which decides flags and output actions.
+#[derive(Clone, Copy)]
+enum Boundary {
+    /// The timer's full range: normal mode and CTC with TOP=MAX.
+    Max,
+    /// A mode's TOP: fast PWM wraps and updates here; phase-correct latches
+    /// OCR here after the compare at TOP.
+    Top,
+    /// The bottom of a phase-correct period.
+    Bottom,
 }

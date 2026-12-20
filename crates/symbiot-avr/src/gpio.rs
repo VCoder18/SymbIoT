@@ -53,6 +53,12 @@ fn port_reg(addr: u16) -> Option<(usize, Reg)> {
 }
 
 impl Cpu {
+    /// The `PORTx` bit that would drive `port`'s pin if no timer overrode it.
+    pub(crate) fn port_output(&self, port: Port, bit: u8) -> bool {
+        let addr = PORTS[port.index()].2;
+        self.data[addr as usize] & (1 << bit) != 0
+    }
+
     /// A write through the I/O hooks: `OUT`, `ST`, `STS`, `SBI`, `CBI` and the
     /// read-modify-write instructions all land here.
     pub(crate) fn write_data(&mut self, addr: u16, value: u8, mask: u8) {
