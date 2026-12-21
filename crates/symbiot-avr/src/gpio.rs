@@ -77,7 +77,10 @@ impl Cpu {
                 self.refresh_port(i);
             }
             None => {
-                if !self.write_timer(addr, value) && !self.write_usart(addr, value) {
+                if !self.write_timer(addr, value)
+                    && !self.write_usart(addr, value)
+                    && !self.write_adc(addr, value)
+                {
                     if let Some(slot) = self.data.get_mut(addr as usize) {
                         *slot = value;
                     }

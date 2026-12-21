@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use symbiot_avr::{Cpu, Pin, PinEvent, PinState};
+use symbiot_avr::{Cpu, Pin, PinEvent, PinState, Port};
 use symbiot_core::Netlist;
 use symbiot_solver::{
     CoSim, CoSimError, Composite, CompositeSetup, Event, Integrator, LogicRule, NewtonOptions,
@@ -67,6 +67,7 @@ pub struct Board<'a> {
     cpu: Cpu,
     composite: Composite<'a>,
     bound: Vec<Pin>,
+    nodes: Vec<usize>,
     lookup: HashMap<Pin, usize>,
     window: Time,
 }
@@ -97,6 +98,7 @@ impl<'a> Board<'a> {
         }
         let mut pins = Vec::with_capacity(bindings.len());
         let mut bound = Vec::with_capacity(bindings.len());
+        let mut nodes = Vec::with_capacity(bindings.len());
         let mut lookup = HashMap::with_capacity(bindings.len());
         let mut initial = Vec::new();
         for (index, binding) in bindings.into_iter().enumerate() {
@@ -112,6 +114,7 @@ impl<'a> Board<'a> {
                     drive,
                 });
             }
+            nodes.push(driver.node());
             pins.push(driver);
             bound.push(pin);
         }
@@ -133,6 +136,7 @@ impl<'a> Board<'a> {
             cpu,
             composite,
             bound,
+            nodes,
             lookup,
             window,
         })
@@ -180,18 +184,27 @@ impl<'a> Board<'a> {
         Ok(())
     }
 
-    /// Feeds the latest comparator sample into the core's input latches.
+    /// Feeds the latest comparator sample and analog frame into the core.
     ///
     /// Only the newest frame matters: the core does not run again until after
     /// this call, so every earlier sample would be overwritten before it could
-    /// influence a fetch.
+    /// influence a fetch. Bound Port C pins PC0..PC5 carry ADC channels 0..5,
+    /// so their solved node voltages become the converter's inputs.
     fn feed_reads(&mut self) {
-        let Some(read) = self.composite.reads().last() else {
+        if let Some(read) = self.composite.reads().last() {
+            let high = read.high.clone();
+            for (index, pin) in self.bound.iter().enumerate() {
+                self.cpu.set_pin(*pin, high[index]);
+            }
+        }
+        let Some(frame) = self.composite.frames().last() else {
             return;
         };
-        let high = read.high.clone();
         for (index, pin) in self.bound.iter().enumerate() {
-            self.cpu.set_pin(*pin, high[index]);
+            if pin.port == Port::C && pin.bit < 6 {
+                self.cpu
+                    .set_analog_voltage(pin.bit, frame.x[self.nodes[index]]);
+            }
         }
     }
 }

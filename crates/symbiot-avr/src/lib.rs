@@ -5,6 +5,7 @@
 //! about analog circuits. The pin bridge is a later phase and consumes
 //! [`Cpu::run_cycles`] plus the [`PinEvents`] it returns.
 
+mod adc;
 mod assembler;
 mod cpu;
 mod exec;

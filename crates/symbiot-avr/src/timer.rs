@@ -410,6 +410,13 @@ impl Cpu {
         if matches!(self.sleep_mode(), 0 | 6 | 7) {
             self.advance_timers(cycles);
         }
+        // Idle and ADC noise reduction keep the ADC clock. Every other mode
+        // stops it, so an in-flight conversion waits out the paused cycles.
+        if matches!(self.sleep_mode(), 0 | 1) {
+            self.advance_adc_to(self.cycles);
+        } else {
+            self.pause_adc(cycles);
+        }
         // Only idle mode keeps the I/O clock the USART runs on. Other modes
         // stop its clock, so in-flight frame deadlines pause for those cycles.
         if self.sleep_mode() == 0 {
@@ -772,6 +779,9 @@ impl Cpu {
     /// number wins, as the datasheet orders the vectors.
     pub(crate) fn pending_interrupt(&self) -> Option<u16> {
         let mut pending: Option<u16> = self.usart_pending_interrupt();
+        if let Some(vector) = self.adc_pending_interrupt() {
+            pending = Some(pending.map_or(vector, |current| current.min(vector)));
+        }
         for spec in &TIMERS {
             let flags = self.data[spec.tifr as usize];
             let enables = self.data[spec.timsk as usize];
@@ -808,6 +818,7 @@ impl Cpu {
             }
         }
         self.usart_acknowledge_interrupt(vector);
+        self.adc_acknowledge_interrupt(vector);
     }
 
     /// Whether any enabled source could wake a sleeping core: a timer needs
@@ -820,7 +831,7 @@ impl Cpu {
                 let clocked = (spec.prescale)(cs) != 0 || (spec.external.is_some() && cs >= 6);
                 clocked && self.data[spec.timsk as usize] != 0
             });
-        timer_can_wake || self.usart_can_wake()
+        timer_can_wake || self.usart_can_wake() || self.adc_can_wake()
     }
 
     /// Stores a timer register write. Flag bytes clear on a one; FOC bits are

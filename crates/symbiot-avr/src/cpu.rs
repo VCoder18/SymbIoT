@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::adc::Adc;
 use crate::gpio::PortState;
 use crate::hex::{self, HexError};
 use crate::timer::Timers;
@@ -122,6 +123,7 @@ pub struct Cpu {
     pub(crate) wdr: bool,
     pub(crate) timers: Timers,
     pub(crate) usart: Usart,
+    pub(crate) adc: Adc,
     pub(crate) sleeping: bool,
     pub(crate) interrupt_delay: bool,
 }
@@ -160,6 +162,7 @@ impl Cpu {
             wdr: false,
             timers: Timers::new(),
             usart: Usart::new(),
+            adc: Adc::new(),
             sleeping: false,
             interrupt_delay: false,
         };
@@ -195,6 +198,7 @@ impl Cpu {
         self.wdr = false;
         self.timers.reset();
         self.usart.reset(self.cycles, &mut self.data);
+        self.adc.reset(&mut self.data);
         self.sleeping = false;
         self.interrupt_delay = false;
         // Pin states follow the registers; external input levels belong to the
