@@ -33,6 +33,10 @@ impl Cpu {
         self.advance_timers(delta);
         self.advance_usart_to(self.cycles);
         self.advance_adc_to(self.cycles);
+        self.advance_spi_to(self.cycles);
+        self.advance_twi_to(self.cycles);
+        self.advance_eeprom_to(self.cycles);
+        self.advance_watchdog_to(self.cycles);
     }
 
     /// Retires one idle core cycle while asleep. While an enabled interrupt
@@ -46,6 +50,9 @@ impl Cpu {
             for _ in 0..delay {
                 self.cycles += 1;
                 self.advance_sleep(1);
+                if !self.sleeping {
+                    return;
+                }
             }
             self.service_interrupt();
         } else {
@@ -65,6 +72,10 @@ impl Cpu {
         self.advance_timers(4);
         self.advance_usart_to(self.cycles);
         self.advance_adc_to(self.cycles);
+        self.advance_spi_to(self.cycles);
+        self.advance_twi_to(self.cycles);
+        self.advance_eeprom_to(self.cycles);
+        self.advance_watchdog_to(self.cycles);
     }
 
     /// Pushes the return address, clears `I`, wakes the core and jumps to the
@@ -997,6 +1008,8 @@ impl Cpu {
                         } else if opcode == 0x95a8 {
                             /* WDR, 1001 0101 1010 1000 */
                             self.wdr = true;
+                            let now = self.cycles;
+                            self.service_watchdog(now);
                         }
                     }
                     0x4b => {

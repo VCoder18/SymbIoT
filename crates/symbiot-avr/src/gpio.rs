@@ -80,6 +80,10 @@ impl Cpu {
                 if !self.write_timer(addr, value)
                     && !self.write_usart(addr, value)
                     && !self.write_adc(addr, value)
+                    && !self.write_spi(addr, value)
+                    && !self.write_twi(addr, value)
+                    && !self.write_eeprom(addr, value)
+                    && !self.write_watchdog(addr, value)
                 {
                     if let Some(slot) = self.data.get_mut(addr as usize) {
                         *slot = value;

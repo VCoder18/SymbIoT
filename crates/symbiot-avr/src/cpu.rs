@@ -2,9 +2,13 @@ use std::fmt;
 
 use crate::adc::Adc;
 use crate::gpio::PortState;
+use crate::eeprom::Eeprom;
 use crate::hex::{self, HexError};
+use crate::spi::Spi;
 use crate::timer::Timers;
+use crate::twi::Twi;
 use crate::usart::{Usart, UDR0};
+use crate::watchdog::Watchdog;
 
 pub(crate) const SP: usize = 93;
 pub(crate) const SREG: usize = 95;
@@ -124,6 +128,10 @@ pub struct Cpu {
     pub(crate) timers: Timers,
     pub(crate) usart: Usart,
     pub(crate) adc: Adc,
+    pub(crate) spi: Spi,
+    pub(crate) twi: Twi,
+    pub(crate) eeprom: Eeprom,
+    pub(crate) watchdog: Watchdog,
     pub(crate) sleeping: bool,
     pub(crate) interrupt_delay: bool,
 }
@@ -163,6 +171,10 @@ impl Cpu {
             timers: Timers::new(),
             usart: Usart::new(),
             adc: Adc::new(),
+            spi: Spi::new(),
+            twi: Twi::new(),
+            eeprom: Eeprom::new(),
+            watchdog: Watchdog::new(),
             sleeping: false,
             interrupt_delay: false,
         };
@@ -199,6 +211,10 @@ impl Cpu {
         self.timers.reset();
         self.usart.reset(self.cycles, &mut self.data);
         self.adc.reset(&mut self.data);
+        self.spi.reset(&mut self.data);
+        self.twi.reset(&mut self.data);
+        self.eeprom.reset(&mut self.data);
+        self.watchdog.reset(&mut self.data);
         self.sleeping = false;
         self.interrupt_delay = false;
         // Pin states follow the registers; external input levels belong to the
@@ -263,7 +279,8 @@ impl Cpu {
         }
     }
 
-    /// True once an instruction has executed `WDR` since the last check.
+    /// True once a `WDR` instruction or a watchdog timeout reset has occurred
+    /// since the last check.
     pub fn take_watchdog_reset(&mut self) -> bool {
         let was = self.wdr;
         self.wdr = false;

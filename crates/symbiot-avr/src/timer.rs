@@ -424,6 +424,23 @@ impl Cpu {
         } else {
             self.pause_usart(cycles);
         }
+        // The SPI clock is the CPU clock divided; only idle mode keeps it.
+        if self.sleep_mode() == 0 {
+            self.advance_spi_to(self.cycles);
+        } else {
+            self.pause_spi(cycles);
+        }
+        // TWI's SCL is derived from the same I/O clock, so idle mode alone
+        // lets a bus action finish; other modes pause its deadline.
+        if self.sleep_mode() == 0 {
+            self.advance_twi_to(self.cycles);
+        } else {
+            self.pause_twi(cycles);
+        }
+        // The EEPROM has its own clock and keeps writing in every sleep mode.
+        self.advance_eeprom_to(self.cycles);
+        // The watchdog runs from its own 128 kHz oscillator in every mode.
+        self.advance_watchdog_to(self.cycles);
     }
 
     /// One prescaled tick: compare against the current count, advance it, then
@@ -782,6 +799,18 @@ impl Cpu {
         if let Some(vector) = self.adc_pending_interrupt() {
             pending = Some(pending.map_or(vector, |current| current.min(vector)));
         }
+        if let Some(vector) = self.spi_pending_interrupt() {
+            pending = Some(pending.map_or(vector, |current| current.min(vector)));
+        }
+        if let Some(vector) = self.twi_pending_interrupt() {
+            pending = Some(pending.map_or(vector, |current| current.min(vector)));
+        }
+        if let Some(vector) = self.eeprom_pending_interrupt() {
+            pending = Some(pending.map_or(vector, |current| current.min(vector)));
+        }
+        if let Some(vector) = self.watchdog_pending_interrupt() {
+            pending = Some(pending.map_or(vector, |current| current.min(vector)));
+        }
         for spec in &TIMERS {
             let flags = self.data[spec.tifr as usize];
             let enables = self.data[spec.timsk as usize];
@@ -819,6 +848,10 @@ impl Cpu {
         }
         self.usart_acknowledge_interrupt(vector);
         self.adc_acknowledge_interrupt(vector);
+        self.spi_acknowledge_interrupt(vector);
+        self.twi_acknowledge_interrupt(vector);
+        self.eeprom_acknowledge_interrupt(vector);
+        self.watchdog_acknowledge_interrupt(vector);
     }
 
     /// Whether any enabled source could wake a sleeping core: a timer needs
@@ -831,7 +864,13 @@ impl Cpu {
                 let clocked = (spec.prescale)(cs) != 0 || (spec.external.is_some() && cs >= 6);
                 clocked && self.data[spec.timsk as usize] != 0
             });
-        timer_can_wake || self.usart_can_wake() || self.adc_can_wake()
+        timer_can_wake
+            || self.usart_can_wake()
+            || self.adc_can_wake()
+            || self.spi_can_wake()
+            || self.twi_can_wake()
+            || self.eeprom_can_wake()
+            || self.watchdog_can_wake()
     }
 
     /// Stores a timer register write. Flag bytes clear on a one; FOC bits are
