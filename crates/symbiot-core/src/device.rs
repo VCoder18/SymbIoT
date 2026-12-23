@@ -36,6 +36,19 @@ impl Companion {
     }
 }
 
+/// The linear stand-in for one three-terminal nonlinear element at one guess.
+///
+/// Terminal currents leaving each node into the device are
+/// `g * (v - v_guess) + i_guess = g * v + rhs`, so `g` and `rhs` stamp into
+/// the node rows directly. The rows and columns sum to zero, which is what
+/// makes the constant term independent of the common-mode voltage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerminalTangent {
+    pub nodes: [usize; 3],
+    pub g: [[f64; 3]; 3],
+    pub rhs: [f64; 3],
+}
+
 /// How one integration method weights the state at this step.
 ///
 /// Moved here from the solver because it is the input a device needs, not a property of the method that produced it:
@@ -63,14 +76,59 @@ impl Element {
     /// and because `i_eq = g * v - i(v)` is built from the same `g` that leak cancels at the fixed point:
     /// it changes the path the iteration takes, never the answer it lands on.
     pub fn tangent(&self, junction: f64) -> Option<Companion> {
-        let Element::Diode { is, n, .. } = *self else {
-            return None;
-        };
+        let (is, n) = self.junction_parameters()?;
         let g = crate::diode_conductance(is, n, junction) + GMIN;
         Some(Companion {
             g,
             i: g * junction - crate::diode_current(is, n, junction),
         })
+    }
+
+    /// The Shockley parameters `(is, n)` of a diode or LED, or `None` for an
+    /// element whose law is not a single junction.
+    fn junction_parameters(&self) -> Option<(f64, f64)> {
+        match *self {
+            Element::Diode { is, n, .. } => Some((is, n)),
+            Element::Led { color, .. } => {
+                Some((color.saturation_current(), crate::led::LED_IDEALITY))
+            }
+            _ => None,
+        }
+    }
+
+    /// This element's three-terminal tangent at `state`, for a BJT or MOSFET.
+    ///
+    /// `state` is the pair of controlling junction voltages: `[vbe, vbc]` for
+    /// a BJT and `[vgs, vds]` for a MOSFET, both in the polarity's normalised
+    /// orientation.
+    pub fn terminal_tangent(&self, state: [f64; 2]) -> Option<TerminalTangent> {
+        match self {
+            Element::Bjt {
+                collector,
+                base,
+                emitter,
+                polarity,
+                params,
+            } => Some(crate::bjt::tangent(
+                [*collector, *base, *emitter],
+                *polarity,
+                params,
+                state,
+            )),
+            Element::Mosfet {
+                drain,
+                gate,
+                source,
+                polarity,
+                params,
+            } => Some(crate::mosfet::tangent(
+                [*drain, *gate, *source],
+                *polarity,
+                params,
+                state,
+            )),
+            _ => None,
+        }
     }
 
     /// The companion for `k` at `before`, or `None` when there is no state to
@@ -101,12 +159,17 @@ impl Element {
     /// The current through this element at a solved instant, positive `a` to `b`.
     ///
     /// `companion` is what the step was built with, or `None`.
-    /// A diode reads its own exponential at the solved voltage, not the tangent's linear form:
+    /// A diode or LED reads its own exponential at the solved voltage, not the tangent's linear form:
     /// the tangent is what the iteration walks on, the exponential is where it lands.
     pub fn terminal_current(&self, v: f64, companion: Option<Companion>) -> f64 {
         match *self {
             Element::Resistor { r, .. } => v / r,
-            Element::Diode { is, n, .. } => crate::diode_current(is, n, v),
+            Element::Diode { .. } | Element::Led { .. } => {
+                let (is, n) = self
+                    .junction_parameters()
+                    .expect("matched a junction element");
+                crate::diode_current(is, n, v)
+            }
             Element::CurrentSource { i, .. } => i,
             _ => companion.map_or(0.0, |comp| comp.current(v))
         }
@@ -134,7 +197,35 @@ pub fn currents(netlist: &Netlist, x: &[f64], before: &[History], k: Coefficient
                 branch += 1;
                 return current;
             }
-            element.terminal_current(v, companion)
+            match element {
+                Element::Bjt {
+                    collector,
+                    base,
+                    emitter,
+                    polarity,
+                    params,
+                } => crate::bjt::collector_current(
+                    *polarity,
+                    params,
+                    x[*collector],
+                    x[*base],
+                    x[*emitter],
+                ),
+                Element::Mosfet {
+                    drain,
+                    gate,
+                    source,
+                    polarity,
+                    params,
+                } => crate::mosfet::drain_current(
+                    *polarity,
+                    params,
+                    x[*drain],
+                    x[*gate],
+                    x[*source],
+                ),
+                _ => element.terminal_current(v, companion),
+            }
         })
         .collect()
 }

@@ -1,6 +1,6 @@
 //! Turning a solved frame into a measurement.
 
-use symbiot_core::Netlist;
+use symbiot_core::{led_brightness, Element, Netlist};
 
 use crate::run::Frame;
 use crate::time::Time;
@@ -17,6 +17,9 @@ pub enum Probe {
     ElementVoltage(usize),
     /// The current through an element, positive from `a` to `b`, in amps.
     ElementCurrent(usize),
+    /// The relative light output of an LED slot, 0.0 dark to 1.0 at its rated
+    /// current. `None` when the slot is absent or is not an LED.
+    LedBrightness(usize),
 }
 
 impl Probe {
@@ -29,6 +32,15 @@ impl Probe {
                 Some(*frame.x.get(a)? - *frame.x.get(b)?)
             }
             Probe::ElementCurrent(element) => frame.currents.get(*element).copied(),
+            Probe::LedBrightness(element) => {
+                if !matches!(netlist.elements.get(*element), Some(Element::Led { .. })) {
+                    return None;
+                }
+                frame
+                    .currents
+                    .get(*element)
+                    .map(|current| led_brightness(*current))
+            }
         }
     }
 }

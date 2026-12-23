@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::bjt::{BjtParams, BjtPolarity};
 use crate::error::SolveError;
+use crate::led::LedColor;
+use crate::mosfet::{MosfetParams, MosfetPolarity};
 use crate::waveform::Waveform;
 
 /// One element, addressed by net index rather than by coordinate or pin.
@@ -17,8 +20,14 @@ pub enum Element {
     Inductor { a: usize, b: usize, l: f64 },
     /// A junction diode: `i = is * (exp(v / nVt) - 1)`, from `a` to `b`.
     ///
-    /// It has no conductance of its own, so it is the one element a linear solve must refuse rather than silently drop.
+    /// It has no conductance of its own, so a linear solve must refuse it rather than silently drop it.
     Diode { a: usize, b: usize, is: f64, n: f64 },
+    /// A light-emitting diode: the diode law with the colour's forward voltage
+    /// pinned at 20 mA, from `a` to `b`.
+    ///
+    /// Derived parameters keep the element the same size as a diode and leave
+    /// no model value that could be outside its valid range.
+    Led { a: usize, b: usize, color: LedColor },
     /// A source holding `v` volts. With a `waveform`, `v` is the level the shape swings around and the held value is `v + waveform.value(t)`.
     ///
     /// The shape is boxed because this enum is closed once per element on every Newton iteration of every step,
@@ -39,6 +48,27 @@ pub enum Element {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waveform: Option<Box<Waveform>>,
     },
+    /// A bipolar junction transistor: Ebers–Moll with Early effect.
+    ///
+    /// Parameters are boxed on the same measured size rule as the source
+    /// waveform: an inline parameter struct would grow every element in the
+    /// vector that each Newton pass rebuilds.
+    Bjt {
+        collector: usize,
+        base: usize,
+        emitter: usize,
+        polarity: BjtPolarity,
+        params: Box<BjtParams>,
+    },
+    /// A MOSFET: level-1 square-law channel with a source–drain body diode.
+    /// Bulk is tied to the source, so the device has three terminals.
+    Mosfet {
+        drain: usize,
+        gate: usize,
+        source: usize,
+        polarity: MosfetPolarity,
+        params: Box<MosfetParams>,
+    },
 }
 
 impl Element {
@@ -49,8 +79,42 @@ impl Element {
             | Element::Capacitor { a, b, .. }
             | Element::Inductor { a, b, .. }
             | Element::Diode { a, b, .. }
+            | Element::Led { a, b, .. }
             | Element::VoltageSource { a, b, .. }
             | Element::CurrentSource { a, b, .. } => (*a, *b),
+            Element::Bjt {
+                collector, emitter, ..
+            } => (*collector, *emitter),
+            Element::Mosfet { drain, source, .. } => (*drain, *source),
+        }
+    }
+
+    /// Every net this element connects, in terminal order, plus how many of
+    /// the three slots are used.
+    ///
+    /// BJT order is `[collector, base, emitter]`; MOSFET order is
+    /// `[drain, gate, source]`; a two-terminal element fills `[a, b, 0]`.
+    pub fn terminals(&self) -> ([usize; 3], usize) {
+        match self {
+            Element::Resistor { a, b, .. }
+            | Element::Capacitor { a, b, .. }
+            | Element::Inductor { a, b, .. }
+            | Element::Diode { a, b, .. }
+            | Element::Led { a, b, .. }
+            | Element::VoltageSource { a, b, .. }
+            | Element::CurrentSource { a, b, .. } => ([*a, *b, 0], 2),
+            Element::Bjt {
+                collector,
+                base,
+                emitter,
+                ..
+            } => ([*collector, *base, *emitter], 3),
+            Element::Mosfet {
+                drain,
+                gate,
+                source,
+                ..
+            } => ([*drain, *gate, *source], 3),
         }
     }
 
@@ -115,8 +179,8 @@ impl Netlist {
             return Err(SolveError::NoGround);
         }
         for (index, element) in self.elements.iter().enumerate() {
-            let (a, b) = element.nodes();
-            for node in [a, b] {
+            let (nodes, count) = element.terminals();
+            for &node in &nodes[..count] {
                 if node >= self.num_nodes {
                     return Err(SolveError::NodeOutOfRange { element: index, node });
                 }
@@ -134,6 +198,15 @@ impl Netlist {
                 if !is.is_finite() || *is <= 0.0 || !n.is_finite() || *n <= 0.0 {
                     return Err(SolveError::InvalidModel { element: index });
                 }
+            }
+            match element {
+                Element::Bjt { params, .. } if !params.is_valid() => {
+                    return Err(SolveError::InvalidModel { element: index });
+                }
+                Element::Mosfet { params, .. } if !params.is_valid() => {
+                    return Err(SolveError::InvalidModel { element: index });
+                }
+                _ => {}
             }
 
             if let Some(waveform) = element.waveform() {

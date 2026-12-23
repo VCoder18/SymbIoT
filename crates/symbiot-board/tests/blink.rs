@@ -1,8 +1,8 @@
 //! A blink sketch driving an LED through a 1 kΩ resistor to ground.
 //!
 //! The hand-assembled blink program toggles PB5 on the exact cycle grid from
-//! `crates/symbiot-avr/tests/blink.rs`. Here the pin is wired to a diode model:
-//! when the core drives high, the LED current must match `(5 − Vf) / R` within
+//! `crates/symbiot-avr/tests/blink.rs`. Here the pin is wired to a red LED:
+//! when the core drives high, the LED current must match `(5 - Vf) / R` within
 //! 5 %, and when it drives low the LED is dark.
 
 mod support;
@@ -10,8 +10,8 @@ mod support;
 use support::{open, setup};
 use symbiot_avr::{Cpu, Pin, Port};
 use symbiot_board::{time_of, PinBinding};
-use symbiot_core::{Element, Netlist};
-use symbiot_solver::{BackwardEuler, PinDrive, PinDriver, PinModel, Time};
+use symbiot_core::{Element, LedColor, Netlist};
+use symbiot_solver::{BackwardEuler, PinDrive, PinDriver, PinModel, Probe, Time};
 
 const PERIOD: u64 = 4 * 0x1000 + 4;
 const R_LED: f64 = 1000.0;
@@ -30,11 +30,10 @@ fn the_blink_sketch_drives_the_led_at_the_ohms_law_current() {
                 b: 2,
                 r: R_LED,
             },
-            Element::Diode {
+            Element::Led {
                 a: 2,
                 b: 0,
-                is: 1e-20,
-                n: 1.8,
+                color: LedColor::Red,
             },
         ],
     };
@@ -68,12 +67,14 @@ fn the_blink_sketch_drives_the_led_at_the_ohms_law_current() {
         .expect("a settled frame while the LED is lit");
     let vf = lit.x[2];
     let current = lit.currents[0];
-    let expected = (5.0 - vf) / R_LED;
+    let expected = (5.0 - LedColor::Red.forward_voltage()) / R_LED;
     assert!(
         (current - expected).abs() <= 0.05 * expected,
-        "LED current {current} is not within 5% of (5 - {vf}) / {R_LED} = {expected}"
+        "LED current {current} is not within 5% of (5 - 1.8) / {R_LED} = {expected}"
     );
     assert!((1.5..2.3).contains(&vf), "unexpected LED forward voltage {vf}");
+    let lit_brightness = Probe::LedBrightness(1).read(&netlist, lit).unwrap();
+    assert!(lit_brightness > 0.0, "the lit LED read dark");
 
     let dark = frames
         .iter()
@@ -86,4 +87,5 @@ fn the_blink_sketch_drives_the_led_at_the_ohms_law_current() {
         "the LED leaked {} A while the pin was low",
         dark.currents[0]
     );
+    assert_eq!(Probe::LedBrightness(1).read(&netlist, dark), Some(0.0));
 }

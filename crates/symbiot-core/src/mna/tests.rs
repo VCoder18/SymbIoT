@@ -180,6 +180,59 @@ fn a_diode_is_refused_rather_than_silently_dropped() {
 }
 
 #[test]
+fn transistors_are_refused_by_linear_mna_without_a_tangent() {
+    let mosfet = Element::Mosfet {
+        drain: 1,
+        gate: 0,
+        source: 0,
+        polarity: crate::MosfetPolarity::Nmos,
+        params: Box::new(crate::MosfetParams {
+            kp: 1e-3,
+            vto: 1.0,
+            lambda: 0.0,
+            body_is: 1e-12,
+        }),
+    };
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![mosfet.clone()],
+    };
+    assert_eq!(solve_dc(&netlist), Err(SolveError::Nonlinear { element: 0 }));
+
+    // A linearised refill without a tangent in the device's slot is still a refusal.
+    let mut assembly = Assembly::default();
+    assert_eq!(
+        assembly.refill_linearised(&netlist, &[None]),
+        Err(SolveError::Nonlinear { element: 0 })
+    );
+
+    // With its tangent it stamps.
+    let tangent = mosfet.terminal_tangent([2.0, 1.0]).unwrap();
+    assembly.refill_linearised(&netlist, &[Some(tangent)]).unwrap();
+    assert!(assembly.solve().is_ok());
+}
+
+#[test]
+fn a_bjt_is_refused_by_linear_mna() {
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::Bjt {
+            collector: 1,
+            base: 0,
+            emitter: 0,
+            polarity: crate::BjtPolarity::Npn,
+            params: Box::new(crate::BjtParams {
+                is: 1e-12,
+                beta_f: 100.0,
+                beta_r: 1.0,
+                early_voltage: 80.0,
+            }),
+        }],
+    };
+    assert_eq!(solve_dc(&netlist), Err(SolveError::Nonlinear { element: 0 }));
+}
+
+#[test]
 fn a_source_that_still_has_a_shape_is_refused_rather_than_read_as_its_level() {
     // The held level is not the answer at any instant, so stamping it would answer
     // for a time nobody named. The caller names one with `Netlist::at`.
@@ -232,4 +285,21 @@ fn a_changed_matrix_is_factored_again() {
     let second = assembly.solve().unwrap();
     assert_eq!(assembly.factorisations(), 2);
     assert_ne!(first, second);
+}
+
+#[test]
+fn an_led_is_refused_by_linear_mna_rather_than_silently_dropped() {
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Resistor { a: 1, b: 2, r: 220.0 },
+            Element::Led {
+                a: 2,
+                b: 0,
+                color: crate::LedColor::Red,
+            },
+        ],
+    };
+    assert_eq!(solve_dc(&netlist), Err(SolveError::Nonlinear { element: 2 }));
 }

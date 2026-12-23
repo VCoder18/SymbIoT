@@ -3,7 +3,7 @@ use super::*;
 use crate::event::Edge;
 use crate::integrator::BackwardEuler;
 use crate::run::{Plan, VecRecorder};
-use symbiot_core::{Element, Waveform};
+use symbiot_core::{Element, LedColor, MosfetParams, MosfetPolarity, Waveform};
 
 /// A diode across a charged capacitor, driven by a square wave: a stored state,
 /// a junction guess and a source that moves with the clock — the three things a
@@ -171,10 +171,13 @@ fn a_step_that_does_not_settle_is_not_a_step() {
     let mut sim = Simulation::new(&netlist, step(), &BackwardEuler, budget).unwrap();
     let mut sink = VecRecorder::default();
 
-    assert!(matches!(
+    assert_eq!(
         sim.advance(5, &mut sink),
-        Err(SolveError::NoConvergence { .. })
-    ));
+        Err(SolveError::NoConvergence {
+            node: None,
+            iteration: 0,
+        })
+    );
     assert_eq!(sink.frames.len(), 1, "frame 0 only: nothing half-converged was recorded");
     assert_eq!(sim.time(), Time::ZERO, "a step that produced no frame has not happened");
 
@@ -758,5 +761,96 @@ fn the_earliest_of_several_crossings_in_one_step_is_committed() {
 
     assert_eq!(hit.event, 1, "the earlier listed later source must lose");
     assert_eq!(hit.at, Time::from_nanos(4_375_000));
+    assert_eq!(sim.time(), hit.at);
+}
+
+#[test]
+fn an_edit_cannot_move_a_transistor_terminal() {
+    let mosfet = |kp: f64, gate: usize| Element::Mosfet {
+        drain: 2,
+        gate,
+        source: 0,
+        polarity: MosfetPolarity::Nmos,
+        params: Box::new(MosfetParams {
+            kp,
+            vto: 1.0,
+            lambda: 0.0,
+            body_is: 1e-12,
+        }),
+    };
+    let netlist = Netlist {
+        num_nodes: 4,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Resistor { a: 1, b: 2, r: 1e3 },
+            mosfet(1e-3, 3),
+        ],
+    };
+    let dt = Time::from_seconds(1e-6);
+    let mut sim = Simulation::new(&netlist, dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+
+    assert_eq!(
+        sim.set_element(2, mosfet(1e-3, 1)),
+        Err(EditError::Reshapes { slot: 2 }),
+        "the gate net is part of the circuit even when drain and source stay put"
+    );
+    assert_eq!(sim.set_element(2, mosfet(2e-3, 3)), Ok(()));
+}
+
+#[test]
+fn an_led_colour_edit_is_a_value_edit_not_a_reshape() {
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Resistor { a: 1, b: 2, r: 220.0 },
+            Element::Led { a: 2, b: 0, color: LedColor::Red },
+        ],
+    };
+    let dt = Time::from_seconds(1e-6);
+    let mut sim = Simulation::new(&netlist, dt, &BackwardEuler, NewtonOptions::default()).unwrap();
+
+    assert_eq!(
+        sim.set_element(2, Element::Led { a: 2, b: 0, color: LedColor::Blue }),
+        Ok(())
+    );
+    assert_eq!(
+        sim.set_element(2, Element::Led { a: 1, b: 0, color: LedColor::Blue }),
+        Err(EditError::Reshapes { slot: 2 })
+    );
+}
+
+#[test]
+fn an_event_bisection_with_an_led_reseeds_and_lands() {
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Resistor { a: 1, b: 2, r: 1e3 },
+            Element::Capacitor { a: 2, b: 0, c: 1e-6 },
+            Element::Led { a: 2, b: 0, color: LedColor::Red },
+        ],
+    };
+    let mut sim = Simulation::new(&netlist, step(), &BackwardEuler, NewtonOptions::default())
+        .unwrap();
+    let before = at_rest(&mut sim);
+    let hit = sim
+        .run_until(
+            Time::from_seconds(1e-3),
+            &[Event::crosses(2, 1.0, Edge::Rising)],
+            &before,
+            &mut VecRecorder::default(),
+        )
+        .unwrap()
+        .expect("1.0 V is crossed while charging");
+
+    // Below the LED knee the branch barely leaks, so the crossing is the RC
+    // one-time-constant level ln(5/4) ms.
+    let expected = 1e-3 * (5.0_f64 / 4.0).ln();
+    let at = hit.at.as_seconds();
+    assert!(
+        (at - expected).abs() < 0.02 * expected,
+        "stopped at {at} s, expected about {expected} s",
+    );
     assert_eq!(sim.time(), hit.at);
 }

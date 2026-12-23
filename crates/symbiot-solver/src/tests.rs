@@ -354,7 +354,10 @@ fn an_unsettled_step_records_no_frame() {
     };
     assert_eq!(
         simulate_with(&diode_netlist(), plan, &BackwardEuler, tight, &mut recorder),
-        Err(SolveError::NoConvergence { iterations: 1 })
+        Err(SolveError::NoConvergence {
+            node: Some(1),
+            iteration: 1,
+        })
     );
     assert_eq!(recorder.frames.len(), 1, "only the cold frame was recorded");
 }

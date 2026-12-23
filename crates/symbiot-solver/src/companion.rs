@@ -7,26 +7,26 @@
 //! ```
 //!
 //! The stamper already places both halves — a conductance and a current source
-//! — so no part of the matrix knows this step exists. A diode at one guess of its junction voltage has the same shape,
+//! — so no part of the matrix knows this step exists. A diode or LED at one guess of its junction voltage has the same shape,
 //! which is why it is linearised by the same rule and not in the matrix.
 
 use symbiot_core::{Coefficients, Companion, Element, History, Netlist};
 
-/// The netlist to solve for one step, with every diode held at `junction`.
+/// The netlist to solve for one step, with every diode or LED held at `junction`.
 ///
 /// Each replaced element's own slot becomes its conductance,
 /// so slot indices are untouched and `ShortCircuit { element }` still names the element you drew.
 /// The matching current sources are all appended after the last original element,
-/// for the same reason. `junction` has one slot per element, like `history`; only a diode's slot is read.
+/// for the same reason. `junction` has one pair per element, like `history`; only a diode or LED's first value is read.
 pub fn step_netlist(
     netlist: &Netlist,
     history: &[History],
     k: Coefficients,
-    junction: &[f64],
+    junction: &[[f64; 2]],
 ) -> Netlist {
     replaced(netlist, |slot, element| {
         element
-            .tangent(junction[slot])
+            .tangent(junction[slot][0])
             .or_else(|| element.companion(k, history[slot]))
     })
 }

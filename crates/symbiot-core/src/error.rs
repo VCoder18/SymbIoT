@@ -12,8 +12,9 @@ pub enum SolveError {
     Singular { index: usize },
     /// `dt` must be positive and finite for the companion model to exist.
     InvalidTimestep,
-    /// A diode reached a linear solve. It has no fixed circumstance
-    /// so stamping it would mean silently treating it as open.
+    /// A diode, LED or transistor reached a linear solve without a tangent.
+    /// It has no fixed circumstance, so stamping it would mean silently
+    /// treating it as open.
     Nonlinear { element: usize },
     /// A device parameter is not a positive finite number.
     InvalidModel { element: usize },
@@ -21,8 +22,11 @@ pub enum SolveError {
     /// Its value belongs to an isntant nobody chose,
     /// so stamping it would answer for a time that was never named.
     TimeVarying { element: usize },
-    /// The iteration moved on every step it was given; the answer is not one.
-    NoConvergence { iterations: usize },
+    /// The iteration moved on for its whole budget without settling.
+    /// `node` is the non-ground net whose solved voltage moved most on the
+    /// last pass (`None` when no pass ran or there is no non-ground net);
+    /// `iteration` is how many passes ran.
+    NoConvergence { node: Option<usize>, iteration: usize },
 }
 
 impl SolveError {
@@ -66,12 +70,25 @@ impl std::fmt::Display for SolveError {
                 f,
                 "element {element} has a waveform: evaluate the circuit at an instant with Netlist::at(t)` first"
             ),
-            SolveError::NoConvergence { iterations } => write!(
+            SolveError::NoConvergence {
+                node: Some(node),
+                iteration,
+            } => write!(
                 f,
-                "the iteration did not converge in {iterations} steps"
-            )
+                "the iteration did not converge at node {node} after {iteration} iterations"
+            ),
+            SolveError::NoConvergence {
+                node: None,
+                iteration,
+            } => write!(
+                f,
+                "the iteration did not converge after {iteration} iterations"
+            ),
         }
     }
 }
 
 impl std::error::Error for SolveError {}
+
+#[cfg(test)]
+mod tests;

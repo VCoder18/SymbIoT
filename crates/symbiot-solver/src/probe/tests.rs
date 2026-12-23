@@ -1,6 +1,6 @@
 use super::*;
 use crate::{simulate, BackwardEuler, Plan, VecRecorder};
-use symbiot_core::Element;
+use symbiot_core::{Element, LedColor};
 
 /// 10 V into 1 k in series with 1 uF: the one circuit where the current through
 /// the resistor, the capacitor and the source must all be the same number.
@@ -80,6 +80,36 @@ fn a_probe_that_names_nothing_reads_nothing() {
     assert_eq!(Probe::NetVoltage(99).read(&netlist, frame), None);
     assert_eq!(Probe::ElementVoltage(99).read(&netlist, frame), None);
     assert_eq!(Probe::ElementCurrent(99).read(&netlist, frame), None);
+    assert_eq!(Probe::LedBrightness(99).read(&netlist, frame), None);
+}
+
+#[test]
+fn an_led_brightness_probe_reads_the_led_current_only() {
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Resistor { a: 1, b: 2, r: 220.0 },
+            Element::Led { a: 2, b: 0, color: LedColor::Red },
+        ],
+    };
+    let mut recorder = VecRecorder::default();
+    let plan = Plan {
+        dt: Time::from_seconds(1e-4),
+        steps: 2,
+    };
+    simulate(&netlist, plan, &BackwardEuler, &mut recorder).unwrap();
+    let frames = &recorder.frames;
+
+    assert_eq!(Probe::LedBrightness(2).read(&netlist, &frames[0]), Some(0.0));
+    let current = frames[2].currents[2];
+    let expected = 1.0 + 0.2 * (current / 0.020).ln();
+    let lit = Probe::LedBrightness(2).read(&netlist, &frames[2]).unwrap();
+    assert!((lit - expected).abs() < 1e-12, "brightness = {lit}");
+    assert!(lit > 0.9 && lit < 1.0, "brightness = {lit}");
+
+    assert_eq!(Probe::LedBrightness(0).read(&netlist, &frames[2]), None);
+    assert_eq!(Probe::LedBrightness(1).read(&netlist, &frames[2]), None);
 }
 
 #[test]

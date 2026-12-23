@@ -52,9 +52,10 @@ pub struct Simulation<'a> {
     /// The clock of the last frame a sink was given.
     t: Time,
     history: Vec<History>,
-    /// One slot per element, as `history` is. Only a diode's slot is read,
-    /// and it is a staring guess for the next solve, never an answer.
-    junction: Vec<f64>,
+    /// One pair per element, as `history` is. Each nonlinear device reads its
+    /// controlling junction voltages here: one for a diode or LED, two for a
+    /// transistor.
+    junction: Vec<[f64; 2]>,
     /// The circuit as it stands at the step being solved. Built once and refilled,
     /// because a fresh netlist per step would be a fresh allocation per step for no answer.
     instant: Netlist,
@@ -98,7 +99,7 @@ impl<'a> Simulation<'a> {
             options,
             t: Time::ZERO,
             history: cold(netlist.elements.len()),
-            junction: vec![0.0_f64; netlist.elements.len()],
+            junction: vec![[0.0_f64; 2]; netlist.elements.len()],
             instant: netlist.clone(),
             assembly: Assembly::default(),
             started: false,
@@ -182,7 +183,7 @@ impl<'a> Simulation<'a> {
             });
         };
         if std::mem::discriminant(before) != std::mem::discriminant(&element)
-            || before.nodes() != element.nodes()
+            || before.terminals() != element.terminals()
             || self.width_with(slot, before) != self.width_with(slot, &element) {
             return Err(EditError::Reshapes { slot });
         }
@@ -340,13 +341,42 @@ impl<'a> Simulation<'a> {
     /// `solve_step` commits nothing, so the clock and the history already name
     /// the instant the step started from; the junction guesses are the one thing
     /// Newton moves in place. The honest seed for a retried step is the solved
-    /// voltage across each diode at that instant, not the attempt that ran last:
-    /// otherwise the bisection path depends on which width was tried before, and
-    /// "did this width cross" stops being a function of width.
+    /// voltage across each diode or LED at that instant, not the attempt that
+    /// ran last: otherwise the bisection path depends on which width was tried
+    /// before, and "did this width cross" stops being a function of width.
     fn reseed(&mut self, before: &[f64]) {
         for (slot, element) in self.netlist.elements.iter().enumerate() {
-            if let Element::Diode { a, b, .. } = *element {
-                self.junction[slot] = before[a] - before[b];
+            match *element {
+                Element::Diode { a, b, .. } | Element::Led { a, b, .. } => {
+                    self.junction[slot] = [before[a] - before[b], 0.0];
+                }
+                Element::Bjt {
+                    collector,
+                    base,
+                    emitter,
+                    polarity,
+                    ..
+                } => {
+                    let sign = polarity.sign();
+                    self.junction[slot] = [
+                        sign * (before[base] - before[emitter]),
+                        sign * (before[base] - before[collector]),
+                    ];
+                }
+                Element::Mosfet {
+                    drain,
+                    gate,
+                    source,
+                    polarity,
+                    ..
+                } => {
+                    let sign = polarity.sign();
+                    self.junction[slot] = [
+                        sign * (before[gate] - before[source]),
+                        sign * (before[drain] - before[source]),
+                    ];
+                }
+                _ => {}
             }
         }
     }

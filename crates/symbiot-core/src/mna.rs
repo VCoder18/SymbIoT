@@ -1,5 +1,6 @@
 //! Modified nodal analysis: turn a netlist into a matrix and a right-hand side.
 
+use crate::device::TerminalTangent;
 use crate::error::SolveError;
 use crate::linalg::{self, LinearSolver};
 use crate::netlist::{Element, Netlist};
@@ -55,15 +56,44 @@ pub struct Assembly {
 impl Assembly {
     /// Empties and stamps `netlist`, growing the storage only when the width changes.
     ///
-    /// Refuses what the matrix cannot hold: a diode needs a tangent and a
-    /// waveform needs a time, so either reaching here would be stamped as an
-    /// open circuit or as a level and read back as an answer.
+    /// Refuses what the matrix cannot hold: a diode, LED or transistor needs a
+    /// tangent and a waveform needs a time, so either reaching here would be
+    /// stamped as an open circuit or as a level and read back as an answer.
     pub fn refill(&mut self, netlist: &Netlist) -> Result<(), SolveError> {
+        self.refill_with(netlist, None)
+    }
+
+    /// Refills a netlist whose three-terminal nonlinear elements are covered
+    /// by `tangents`, one slot per element like history.
+    ///
+    /// Two-terminal tangents (diodes and LEDs) have already replaced their own
+    /// slot with a resistor and current source, so either here is still refused.
+    pub fn refill_linearised(
+        &mut self,
+        netlist: &Netlist,
+        tangents: &[Option<TerminalTangent>],
+    ) -> Result<(), SolveError> {
+        self.refill_with(netlist, Some(tangents))
+    }
+
+    fn refill_with(
+        &mut self,
+        netlist: &Netlist,
+        tangents: Option<&[Option<TerminalTangent>]>,
+    ) -> Result<(), SolveError> {
         netlist.validate()?;
 
         for (index, element) in netlist.elements.iter().enumerate() {
-            if matches!(element, Element::Diode { .. }) {
+            if matches!(element, Element::Diode { .. } | Element::Led { .. }) {
                 return Err(SolveError::Nonlinear { element: index });
+            }
+            if matches!(element, Element::Bjt { .. } | Element::Mosfet { .. }) {
+                let covered = tangents
+                    .and_then(|stamps| stamps.get(index))
+                    .is_some_and(Option::is_some);
+                if !covered {
+                    return Err(SolveError::Nonlinear { element: index });
+                }
             }
             if element.waveform().is_some() {
                 return Err(SolveError::TimeVarying { element: index });
@@ -86,6 +116,14 @@ impl Assembly {
         stamp_admittances(netlist, &mut self.matrix);
         stamp_injections(netlist, &mut self.rhs);
         stamp_branches(netlist, &mut self.matrix, &mut self.rhs);
+        if let Some(stamps) = tangents {
+            for (index, element) in netlist.elements.iter().enumerate() {
+                if matches!(element, Element::Bjt { .. } | Element::Mosfet { .. }) {
+                    let tangent = stamps[index].as_ref().expect("checked above");
+                    stamp_terminal_tangent(&mut self.matrix, &mut self.rhs, tangent);
+                }
+            }
+        }
 
         Ok(())
     }
@@ -159,6 +197,24 @@ fn stamp_injections(netlist: &Netlist, rhs: &mut [f64]) {
         if let Some(row) = row_of(*b) {
             rhs[row] -= *i;
         }
+    }
+}
+
+fn stamp_terminal_tangent(
+    matrix: &mut [Vec<f64>],
+    rhs: &mut [f64],
+    tangent: &TerminalTangent,
+) {
+    for (row_terminal, &node) in tangent.nodes.iter().enumerate() {
+        let Some(row) = row_of(node) else {
+            continue;
+        };
+        for (col_terminal, &other) in tangent.nodes.iter().enumerate() {
+            if let Some(col) = row_of(other) {
+                matrix[row][col] += tangent.g[row_terminal][col_terminal];
+            }
+        }
+        rhs[row] += tangent.rhs[row_terminal];
     }
 }
 

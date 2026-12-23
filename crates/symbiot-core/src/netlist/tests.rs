@@ -260,3 +260,118 @@ fn the_circuit_bends_where_its_earliest_source_does() {
     };
     assert_eq!(still.next_corner_after(0.0), None);
 }
+
+#[test]
+fn element_keeps_its_measured_size_with_transistor_parameters_boxed() {
+    assert_eq!(std::mem::size_of::<Element>(), 40);
+}
+
+#[test]
+fn transistor_parameters_are_validated() {
+    let netlist = Netlist {
+        num_nodes: 3,
+        elements: vec![Element::Mosfet {
+            drain: 1,
+            gate: 2,
+            source: 0,
+            polarity: crate::MosfetPolarity::Nmos,
+            params: Box::new(crate::MosfetParams {
+                kp: 0.0,
+                vto: 1.0,
+                lambda: 0.0,
+                body_is: 1e-12,
+            }),
+        }],
+    };
+    assert_eq!(netlist.validate(), Err(SolveError::InvalidModel { element: 0 }));
+
+    let mut bad_beta = netlist.clone();
+    bad_beta.elements[0] = Element::Bjt {
+        collector: 1,
+        base: 2,
+        emitter: 0,
+        polarity: crate::BjtPolarity::Npn,
+        params: Box::new(crate::BjtParams {
+            is: 1e-12,
+            beta_f: 100.0,
+            beta_r: 0.0,
+            early_voltage: 100.0,
+        }),
+    };
+    assert_eq!(bad_beta.validate(), Err(SolveError::InvalidModel { element: 0 }));
+}
+
+#[test]
+fn a_transistor_terminal_past_the_last_node_is_out_of_range() {
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![Element::Mosfet {
+            drain: 1,
+            gate: 2,
+            source: 0,
+            polarity: crate::MosfetPolarity::Nmos,
+            params: Box::new(crate::MosfetParams {
+                kp: 1e-3,
+                vto: 1.0,
+                lambda: 0.0,
+                body_is: 1e-12,
+            }),
+        }],
+    };
+    assert_eq!(
+        netlist.validate(),
+        Err(SolveError::NodeOutOfRange { element: 0, node: 2 })
+    );
+}
+
+#[test]
+fn transistor_serde_round_trips_with_polarity_and_boxed_params() {
+    let netlist = Netlist {
+        num_nodes: 4,
+        elements: vec![Element::Bjt {
+            collector: 1,
+            base: 2,
+            emitter: 3,
+            polarity: crate::BjtPolarity::Pnp,
+            params: Box::new(crate::BjtParams {
+                is: 1e-12,
+                beta_f: 100.0,
+                beta_r: 1.0,
+                early_voltage: 80.0,
+            }),
+        }],
+    };
+    let json = serde_json::to_string(&netlist).unwrap();
+    assert!(json.contains(r#""kind":"bjt""#), "{json}");
+    assert!(json.contains(r#""polarity":"pnp""#), "{json}");
+    let back: Netlist = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.elements.len(), 1);
+    assert!(matches!(
+        back.elements[0],
+        Element::Bjt { polarity: crate::BjtPolarity::Pnp, .. }
+    ));
+}
+
+#[test]
+fn an_led_survives_the_wire_format() {
+    let netlist = Netlist {
+        num_nodes: 2,
+        elements: vec![
+            Element::VoltageSource { a: 1, b: 0, v: 5.0, waveform: None },
+            Element::Led {
+                a: 1,
+                b: 0,
+                color: crate::LedColor::Blue,
+            },
+        ],
+    };
+    let json = serde_json::to_string(&netlist).unwrap();
+    assert!(json.contains(r#""kind":"led""#), "{json}");
+    assert!(json.contains(r#""color":"blue""#), "{json}");
+    let back: Netlist = serde_json::from_str(&json).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+    assert!(matches!(
+        back.elements[1],
+        Element::Led { color: crate::LedColor::Blue, .. }
+    ));
+}

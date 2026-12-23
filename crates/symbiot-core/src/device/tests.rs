@@ -112,3 +112,22 @@ fn the_currents_walk_branch_rows_in_element_order() {
     let currents = currents(&netlist, &x, &[History::default(); 4], k);
     assert_eq!(currents, vec![0.02, 4.0, 0.001, 0.003]);
 }
+
+#[test]
+fn an_led_reads_its_colour_exponential_and_tangent() {
+    let led = Element::Led {
+        a: 1,
+        b: 0,
+        color: crate::LedColor::Red,
+    };
+    let at_rated = led.terminal_current(1.8, None);
+    assert!((at_rated - 0.020).abs() < 1e-9, "current = {at_rated}");
+
+    let tangent = led.tangent(1.8).expect("an LED has a tangent");
+    assert!(
+        (tangent.current(1.8) - at_rated).abs() < 1e-9,
+        "tangent read {} against {at_rated}",
+        tangent.current(1.8)
+    );
+    assert!(led.tangent(1.8).is_some_and(|t| t.g > GMIN));
+}
